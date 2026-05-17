@@ -19,3 +19,13 @@ scheduler:
   gamma: 0.1
 
 total_epochs: 120
+
+checkpoint:
+  dir: ./runs/reid_osnet_x1_0/checkpoints
+  max_checkpoints: 5            # keep the 5 most recent epoch_*.pth
+  best_filename: best.pth       # name of the best-model file
+  save_every_n_epochs: 1        # save every epoch (or every N to save disk I/O)
+  resume: auto                  # "auto" | null | "<path>"
+                                #   auto = find_latest_checkpoint in `dir`
+                                #   null = no resume
+                                #   path = explicit file to resume from
