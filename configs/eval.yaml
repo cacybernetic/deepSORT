@@ -19,15 +19,31 @@ model:
 # Dataset and val split. To get a fair comparison with training results,
 # use the SAME seed and val_ratio as the training config.
 data:
-  root: ./dataset
-  val_ratio: 0.2
-  num_query_per_id: 1
   height: 256
   width: 128
   batch_size: 64
   num_workers: 4
-  min_samples_per_id_train: 2
-  min_samples_per_id_val: 2
+
+  # ----- Mode 1: EXPLICIT query + gallery directories -----
+  # Standard Re-ID protocol (Market-1501, DukeMTMC-reID, MSMT17, ...).
+  # Both directories must follow the id_xxxx/img.jpg layout (use the
+  # reorganize_reid_dataset.py script if your dataset is flat).
+  # When BOTH are set, root/val_ratio/num_query_per_id are ignored.
+  query_root: null              # e.g. ./market1501/query
+  gallery_root: null            # e.g. ./market1501/bounding_box_test
+
+  # ----- Mode 2: AUTO-SPLIT from a single test directory -----
+  # Used when query_root and gallery_root are null. Carves a val
+  # split using the same logic as training (so use the SAME seed and
+  # val_ratio for results comparable to training validation curves).
+  root: ./dataset
+  val_ratio: 0.2
+  num_query_per_id: 1
+
+  # ----- Common filters (apply to both modes) -----
+  min_samples_per_id_train: 2   # unused in EXPLICIT mode
+  min_samples_per_id_val: 2     # used to filter both query and gallery
+
 
 # Evaluation protocol
 evaluation:

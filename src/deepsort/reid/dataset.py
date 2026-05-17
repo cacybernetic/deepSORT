@@ -98,7 +98,20 @@ class ReIDDataset(Dataset):
         min_samples_per_id: int = 1,
         identities_subset: Optional[Sequence[str]] = None,
         return_path: bool = False,
+        id_to_label_map: Optional[Dict[str, int]] = None,
     ) -> None:
+        """Folder-based Re-ID dataset.
+
+        Args:
+            ...existing args...
+            id_to_label_map: optional pre-built ``identity_name -> int label``
+                mapping. When provided, the dataset uses it directly instead
+                of computing one from this directory's contents. Required to
+                keep label consistency across multiple ``ReIDDataset``
+                instances (e.g. an explicit ``query/`` + ``gallery/`` split,
+                where the SAME identity name must get the SAME integer label
+                in both datasets — otherwise CMC/mAP compares apples to oranges).
+        """
         super().__init__()
         self.root = Path(root)
         self.transform = transform
@@ -113,30 +126,46 @@ class ReIDDataset(Dataset):
         for _, identity in raw_samples:
             counts[identity] += 1
 
-        # 2. Filter identities
-        keep: set = {ident for ident, c in counts.items() if c >= min_samples_per_id}
-        if identities_subset is not None:
-            keep &= set(identities_subset)
+        # 2. Build the identity -> label mapping (two modes)
+        if id_to_label_map is not None:
+            # External mapping mode: the caller has already decided the
+            # canonical labelling. We only filter the *samples* by the usual
+            # rules; the mapping itself is taken as-is.
+            self.id_to_label = dict(id_to_label_map)
+            keep = {ident for ident, c in counts.items() if c >= min_samples_per_id}
+            keep &= set(self.id_to_label.keys())
+            if identities_subset is not None:
+                keep &= set(identities_subset)
+        else:
+            # Auto-build mode: this dataset is standalone, label assignment
+            # is derived from its own contents (sorted alphabetically).
+            keep = {ident for ident, c in counts.items() if c >= min_samples_per_id}
+            if identities_subset is not None:
+                keep &= set(identities_subset)
+            if not keep:
+                raise RuntimeError(
+                    f"No identity survived filtering "
+                    f"(min_samples_per_id={min_samples_per_id}, "
+                    f"subset_size={len(identities_subset) if identities_subset else 'N/A'})"
+                )
+            self.id_to_label = {ident: i for i, ident in enumerate(sorted(keep))}
 
         if not keep:
             raise RuntimeError(
-                f"No identity survived filtering "
-                f"(min_samples_per_id={min_samples_per_id}, "
-                f"subset_size={len(identities_subset) if identities_subset else 'N/A'})"
+                f"No identity in {self.root} survived filtering and the "
+                f"externally provided id_to_label_map."
             )
 
-        # 3. Build deterministic ``identity_name -> int label`` mapping
-        self.identities: List[str] = sorted(keep)
-        self.id_to_label: Dict[str, int] = {ident: i for i, ident in enumerate(self.identities)}
-        self.label_to_id: Dict[int, str] = {i: ident for ident, i in self.id_to_label.items()}
+        # 3. Reverse map + canonical identity list
+        self.label_to_id: Dict[int, str] = {v: k for k, v in self.id_to_label.items()}
+        self.identities: List[str] = sorted(self.id_to_label.keys())
 
-        # 4. Final (path, label) list
+        # 4. Final (path, label) list — only samples whose identity is in `keep`
         self.samples: List[Tuple[str, int]] = [
             (path, self.id_to_label[ident])
             for path, ident in raw_samples
             if ident in keep
         ]
-        # Convenience attribute used by RandomIdentitySampler
         self.labels: List[int] = [label for _, label in self.samples]
 
     def __len__(self) -> int:

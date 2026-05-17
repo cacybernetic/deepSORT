@@ -73,7 +73,9 @@ from torch.utils.data import DataLoader
 from deepsort.reid.augmentations import build_eval_transforms
 from deepsort.reid.metrics import compute_distance_matrix, extract_features
 from deepsort.reid.models import osnet as osnet_module
-from deepsort.reid.utils import get_device, make_train_val_split, set_seed
+from deepsort.reid.utils import (
+    get_device, make_train_val_split, set_seed, build_query_gallery_from_paths
+)
 from deepsort.reid.entrypoints.utils import (
     load_config, log_config, namespace_to_dict, setup_training_logger,
 )
@@ -592,24 +594,55 @@ def main() -> None:
     if any(k.startswith("module.") for k in sd):
         sd = {k.removeprefix("module."): v for k, v in sd.items()}
 
-    # -------- Build dataloaders (val split, same logic as training) --------
+    # -------- Build query and gallery dataloaders --------
+    # Two modes:
+    #   1) EXPLICIT  : data.query_root and data.gallery_root are both set.
+    #                  Standard Re-ID protocol (Market-1501, DukeMTMC-reID).
+    #   2) AUTO-SPLIT: fall back to make_train_val_split, which carves a
+    #                  query/gallery out of a single test directory using
+    #                  the same seed and val_ratio as training.
     eval_tf = build_eval_transforms(height=cfg.data.height, width=cfg.data.width)
-    train_set, query_subset, gallery_subset = make_train_val_split(
-        root=cfg.data.root,
-        val_ratio=cfg.data.val_ratio,
-        num_query_per_id=cfg.data.num_query_per_id,
-        transform_train=eval_tf,        # not used; train_set discarded
-        transform_eval=eval_tf,
-        min_samples_per_id_train=cfg.data.min_samples_per_id_train,
-        min_samples_per_id_val=cfg.data.min_samples_per_id_val,
-        seed=cfg.evaluation.seed,
-    )
-    del train_set                       # not needed for evaluation
 
-    # The val ReIDDataset is shared between query and gallery subsets.
-    # We grab it once to read identity-name mappings later.
-    val_dataset = query_subset.dataset
-    label_to_name = val_dataset.label_to_id
+    query_root = getattr(cfg.data, "query_root", None)
+    gallery_root = getattr(cfg.data, "gallery_root", None)
+
+    if query_root and gallery_root:
+        logger.info("Evaluation mode: EXPLICIT (separate query_root + gallery_root)")
+        logger.info(f"  query_root   : {query_root}")
+        logger.info(f"  gallery_root : {gallery_root}")
+        query_subset, gallery_subset = build_query_gallery_from_paths(
+            query_root=query_root,
+            gallery_root=gallery_root,
+            transform=eval_tf,
+            min_samples_per_id=int(getattr(cfg.data, "min_samples_per_id_val", 1)),
+        )
+    else:
+        if query_root or gallery_root:
+            logger.warning(
+                "Only one of query_root/gallery_root was provided. Both are "
+                "required for EXPLICIT mode — falling back to AUTO-SPLIT."
+            )
+        logger.info("Evaluation mode: AUTO-SPLIT (val carved from a single root)")
+        train_set, query_subset, gallery_subset = make_train_val_split(
+            root=cfg.data.root,
+            val_ratio=cfg.data.val_ratio,
+            num_query_per_id=cfg.data.num_query_per_id,
+            transform_train=eval_tf,
+            transform_eval=eval_tf,
+            min_samples_per_id_train=cfg.data.min_samples_per_id_train,
+            min_samples_per_id_val=cfg.data.min_samples_per_id_val,
+            seed=cfg.evaluation.seed,
+        )
+        del train_set                            # not needed for evaluation
+
+    # In both modes, query_subset and gallery_subset are torch.utils.data.Subset
+    # instances. The label mapping is consistent between them because:
+    #   - AUTO-SPLIT: both subsets share the same underlying ReIDDataset.
+    #   - EXPLICIT  : both ReIDDataset instances were built with the same
+    #                 id_to_label_map (see build_query_gallery_from_paths).
+    query_dataset = query_subset.dataset
+    gallery_dataset = gallery_subset.dataset
+    label_to_name = query_dataset.label_to_id        # works for both modes
 
     # Build model with the right num_classes (read from checkpoint)
     model_cfg = resolve_model_config(state, cfg.model)
@@ -790,15 +823,18 @@ def main() -> None:
                 q_paths, g_paths_list, ok_list = [], [], []
                 for entry in pick:
                     q_idx = entry["q_idx"]
+                    # Query path comes from the query dataset
                     q_global_idx = query_subset.indices[q_idx]
-                    q_path, _ = val_dataset.samples[q_global_idx]
+                    q_path, _ = query_dataset.samples[q_global_idx]
                     q_paths.append(Path(q_path))
 
+                    # Gallery paths come from the gallery dataset (which
+                    # may or may not be the same object as query_dataset)
                     order = results["indices"][q_idx][:K]
                     gp, ok = [], []
                     for g_idx in order:
                         g_global_idx = gallery_subset.indices[int(g_idx)]
-                        gp.append(Path(val_dataset.samples[g_global_idx][0]))
+                        gp.append(Path(gallery_dataset.samples[g_global_idx][0]))
                         ok.append(bool(q_pids_np[q_idx] == g_pids_np[int(g_idx)]))
                     g_paths_list.append(gp)
                     ok_list.append(ok)
