@@ -442,6 +442,31 @@ def _build(channels: Tuple[int, int, int, int], **kwargs) -> OSNet:
     )
 
 
+# def osnet_x1_0(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+#     """Full-size OSNet (~2.2M params). Reference model."""
+#     return _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, **kwargs)
+
+
+# def osnet_x0_75(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+#     """0.75x width."""
+#     return _build((48, 192, 288, 384), num_classes=num_classes, loss=loss, feature_dim=384, **kwargs)
+
+
+# def osnet_x0_5(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+#     """0.5x width — good speed/accuracy trade-off for DeepSORT."""
+#     return _build((32, 128, 192, 256), num_classes=num_classes, loss=loss, feature_dim=256, **kwargs)
+
+
+# def osnet_x0_25(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+#     """0.25x width — smallest, suitable for edge devices."""
+#     return _build((16, 64, 96, 128), num_classes=num_classes, loss=loss, feature_dim=128, **kwargs)
+
+
+# def osnet_ibn_x1_0(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+#     """OSNet with IBN for cross-domain Re-ID."""
+#     return _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, use_ibn=True, **kwargs)
+
+
 def osnet_x1_0(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
     """Full-size OSNet (~2.2M params). Reference model."""
     return _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, **kwargs)
@@ -449,23 +474,26 @@ def osnet_x1_0(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs)
 
 def osnet_x0_75(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
     """0.75x width."""
-    return _build((48, 192, 288, 384), num_classes=num_classes, loss=loss, feature_dim=384, **kwargs)
+    kwargs.setdefault("feature_dim", 384)
+    return _build((48, 192, 288, 384), num_classes=num_classes, loss=loss, **kwargs)
 
 
 def osnet_x0_5(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
     """0.5x width — good speed/accuracy trade-off for DeepSORT."""
-    return _build((32, 128, 192, 256), num_classes=num_classes, loss=loss, feature_dim=256, **kwargs)
+    kwargs.setdefault("feature_dim", 256)
+    return _build((32, 128, 192, 256), num_classes=num_classes, loss=loss, **kwargs)
 
 
 def osnet_x0_25(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
     """0.25x width — smallest, suitable for edge devices."""
-    return _build((16, 64, 96, 128), num_classes=num_classes, loss=loss, feature_dim=128, **kwargs)
+    kwargs.setdefault("feature_dim", 128)
+    return _build((16, 64, 96, 128), num_classes=num_classes, loss=loss, **kwargs)
 
 
 def osnet_ibn_x1_0(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
     """OSNet with IBN for cross-domain Re-ID."""
-    return _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, use_ibn=True, **kwargs)
-
+    kwargs["use_ibn"] = True   # hardcoded: the function name implies IBN
+    return _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, **kwargs)
 
 # =============================================================================
 # Smoke test
