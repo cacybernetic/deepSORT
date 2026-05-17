@@ -453,6 +453,36 @@ def main() -> None:
     logger.info(f"Trainable parameters: {count_parameters(model) / 1e6:.2f}M")
 
     # ----- Optimizer, scheduler, criterion -----
+    # Build optional fine-tuning controls from the config.
+    # Two complementary mechanisms:
+    #   - `frozen_patterns`: hard freezing (params drop out of the graph).
+    #   - `layer_lr_multipliers`: soft control (low LR on backbone, etc).
+    #
+    # `training.freeze_feature_layers: true` is a convenience shortcut
+    # that freezes the entire feature extractor of OSNet (stem + 4 conv
+    # stages), leaving only fc + bnneck + classifier trainable.
+    frozen_patterns: list = list(
+        namespace_to_dict(getattr(cfg.optimizer, "frozen_patterns", None) or [])
+        if hasattr(cfg.optimizer, "frozen_patterns") else []
+    )
+    if getattr(cfg.training, "freeze_feature_layers", False):
+        # OSNet feature-extractor pattern: stem (conv1) + 3 stages (conv2..conv4)
+        # + the final pointwise (conv5). The MaxPool (maxpool) has no
+        # parameters so we don't bother.
+        for pat in ("conv1.*", "conv2.*", "conv3.*", "conv4.*", "conv5.*"):
+            if pat not in frozen_patterns:
+                frozen_patterns.append(pat)
+        logger.info("freeze_feature_layers=True: freezing conv1..conv5 of OSNet")
+
+    layer_lr_multipliers = getattr(cfg.optimizer, "layer_lr_multipliers", None)
+    if layer_lr_multipliers is not None:
+        # The YAML loader produces SimpleNamespace; convert to plain dict
+        # so we can iterate it. Preserving insertion order matters for
+        # pattern priority (first match wins).
+        layer_lr_multipliers = namespace_to_dict(layer_lr_multipliers)
+        if not isinstance(layer_lr_multipliers, dict) or not layer_lr_multipliers:
+            layer_lr_multipliers = None
+
     optimizer = build_optimizer(
         model,
         name=cfg.optimizer.name,
@@ -460,7 +490,22 @@ def main() -> None:
         weight_decay=cfg.optimizer.weight_decay,
         momentum=getattr(cfg.optimizer, "momentum", 0.9),
         no_decay_on_norm_and_bias=getattr(cfg.optimizer, "no_decay_on_norm_and_bias", True),
+        layer_lr_multipliers=layer_lr_multipliers,
+        frozen_patterns=frozen_patterns or None,
     )
+
+    # Log each parameter group's effective configuration. This is the
+    # single most useful diagnostic when fine-tuning: it lets you see
+    # AT A GLANCE whether your freezing/LR config is doing what you think.
+    logger.info("Optimizer parameter groups:")
+    for i, g in enumerate(optimizer.param_groups):
+        n_params = sum(p.numel() for p in g["params"])
+        logger.info(
+            f"  group {i}: {n_params / 1e6:7.3f}M params  "
+            f"lr={g['lr']:.2e} (×{g.get('lr_mult', 1.0):.2f})  "
+            f"wd={g['weight_decay']:.0e}"
+        )
+
     scheduler = build_scheduler_from_cfg(optimizer, cfg)
     criterion = ReIDLoss(
         num_classes=num_classes,

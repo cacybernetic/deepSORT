@@ -1,20 +1,36 @@
 """Optimizer builders with proper parameter grouping for Re-ID training.
 
-Key design choices:
-    - BatchNorm / LayerNorm / InstanceNorm parameters are NOT weight-decayed.
-      Applying L2 regularization to BN's gamma/beta interferes with the
-      normalization and degrades convergence.
-    - Biases are NOT weight-decayed either. L2 on biases pushes them toward
-      zero with no theoretical justification and only adds noise.
-    - Param groups are detected by *module type*, not by parameter name,
-      which is robust to renaming the model's layers.
+Implements three layered concerns:
+
+    1. NO WEIGHT DECAY on BN/IN/LN and biases — applying L2 to BN's
+       gamma/beta interferes with the normalization and hurts
+       convergence. Same for biases (the L2 prior toward 0 has no
+       theoretical justification on offsets).
+
+    2. LAYER FREEZING via glob patterns on parameter names. Used during
+       fine-tuning to keep the backbone fixed while only the head trains.
+       Setting requires_grad=False is enough — frozen tensors will be
+       skipped here when building groups and never receive gradients.
+
+    3. PER-LAYER LEARNING RATE MULTIPLIERS via glob patterns. The classic
+       discriminative learning rate trick: backbone gets a low LR
+       (preserves pretrained knowledge), head gets the full LR (learns
+       the new task fast). Layers matching no pattern get the base LR.
+
+Parameter groups are dispatched on the cartesian product
+(lr_multiplier, weight_decay): each unique combination becomes a group.
+That guarantees torch.optim treats them consistently, and the per-group
+LR is mutated correctly by epoch-based schedulers (each group's
+base_lr in the scheduler comes from the optimizer at construction).
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from fnmatch import fnmatch
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
+from loguru import logger
 from torch.optim.optimizer import Optimizer
 
 
@@ -33,55 +49,149 @@ _NO_DECAY_MODULE_TYPES = (
 )
 
 
+def _name_to_module_type_map(model: nn.Module) -> Dict[str, type]:
+    """Map each fully-qualified parameter name to its owning module type.
+
+    Why we do this: ``model.named_parameters()`` only exposes the
+    parameter name — but to know whether a parameter belongs to a
+    BatchNorm (and thus deserves no weight decay), we need its module's
+    type. Walking ``model.named_modules()`` and inspecting
+    ``module.named_parameters(recurse=False)`` (the parameters DIRECTLY
+    owned by that module, not its children) gives us this mapping
+    without double-counting.
+    """
+    mapping: Dict[str, type] = {}
+    for mod_name, module in model.named_modules():
+        for pname, _ in module.named_parameters(recurse=False):
+            full_name = f"{mod_name}.{pname}" if mod_name else pname
+            mapping[full_name] = type(module)
+    return mapping
+
+
+def _apply_freezing(model: nn.Module, frozen_patterns: List[str]) -> int:
+    """Set ``requires_grad=False`` on every parameter whose name matches a pattern.
+
+    Patterns are glob-style (``fnmatch``), e.g. ``conv1.*`` matches
+    ``conv1.conv.weight`` and ``conv1.bn.weight``. The earliest matching
+    pattern wins (though for freezing the order doesn't change the
+    outcome, since freezing is idempotent).
+
+    Returns the number of frozen parameters (for logging).
+    """
+    if not frozen_patterns:
+        return 0
+    n_frozen = 0
+    for name, param in model.named_parameters():
+        if any(fnmatch(name, pat) for pat in frozen_patterns):
+            if param.requires_grad:
+                n_frozen += param.numel()
+            param.requires_grad = False
+    return n_frozen
+
+
+def _lr_multiplier_for(name: str, multipliers: Optional[Dict[str, float]]) -> float:
+    """Return the LR multiplier for a given parameter name.
+
+    Iterates dict insertion order, so the user controls priority by the
+    order they declare patterns in the YAML. The first match wins. Use
+    ``"*"`` at the end as a catch-all if you want to set a non-1.0
+    default.
+    """
+    if not multipliers:
+        return 1.0
+    for pattern, mult in multipliers.items():
+        if fnmatch(name, pattern):
+            return float(mult)
+    return 1.0
+
+
 def build_param_groups(
     model: nn.Module,
+    base_lr: float,
     weight_decay: float,
     no_decay_on_norm_and_bias: bool = True,
-) -> List[Dict]:
-    """Split model parameters into weight-decay and no-weight-decay groups.
+    layer_lr_multipliers: Optional[Dict[str, float]] = None,
+    frozen_patterns: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Build optimizer parameter groups with freezing + per-layer LR support.
+
+    Returns a list of dicts compatible with ``torch.optim.*``::
+
+        [
+            {"params": [...], "lr": ..., "weight_decay": ..., "lr_mult": ...},
+            ...
+        ]
+
+    A separate group is created for each unique ``(lr_mult, weight_decay)``
+    combination, so the LR scheduler will scale them independently.
 
     Args:
-        model: the network whose parameters we are grouping.
-        weight_decay: L2 coefficient applied to the "decay" group. Standard
-            value for Re-ID is ``5e-4``.
-        no_decay_on_norm_and_bias: if True, exclude BN/LN/IN parameters and
-            all biases from weight decay. Strongly recommended.
+        model: the network to optimize.
+        base_lr: base learning rate (each group ends up at ``base_lr * lr_mult``).
+        weight_decay: L2 coefficient applied to parameters that aren't
+            no-decay (norms, biases).
+        no_decay_on_norm_and_bias: see module docstring. Keep True for Re-ID.
+        layer_lr_multipliers: dict ``{glob_pattern: float}`` of per-layer
+            LR multipliers. Example for fine-tuning::
 
-    Returns:
-        A list of two dicts ready to be passed to a PyTorch optimizer.
+                {
+                    "conv1.*":     0.1,
+                    "conv2.*":     0.1,
+                    "conv3.*":     0.1,
+                    "fc.*":        1.0,
+                    "classifier.*": 10.0,
+                }
+
+        frozen_patterns: list of glob patterns. Parameters matching any
+            pattern have ``requires_grad`` set to False BEFORE grouping,
+            so they never appear in the optimizer.
     """
-    if not no_decay_on_norm_and_bias:
-        return [{
-            "params": [p for p in model.parameters() if p.requires_grad],
-            "weight_decay": weight_decay,
-        }]
+    # Phase 1: freezing (mutates `requires_grad` in place on the model)
+    n_frozen = _apply_freezing(model, frozen_patterns or [])
+    if n_frozen > 0:
+        logger.info(f"Froze {n_frozen / 1e6:.3f}M parameters "
+                    f"({len(frozen_patterns)} pattern(s))")
 
-    decay: List[nn.Parameter] = []
-    no_decay: List[nn.Parameter] = []
+    # Phase 2: build name -> module_type map for accurate no-decay decisions
+    name_to_module_type = _name_to_module_type_map(model)
 
-    # Walk modules and inspect only their *direct* parameters so each
-    # parameter is visited exactly once.
-    seen_ids: set = set()
-    for module in model.modules():
-        is_norm = isinstance(module, _NO_DECAY_MODULE_TYPES)
-        for pname, param in module.named_parameters(recurse=False):
-            if not param.requires_grad:
-                continue
-            if id(param) in seen_ids:
-                continue
-            seen_ids.add(id(param))
+    # Phase 3: bin every (still-trainable) parameter into the correct group
+    groups_dict: Dict[Tuple[float, float], Dict[str, Any]] = {}
+    n_kept = 0
 
-            if is_norm or pname == "bias":
-                no_decay.append(param)
-            else:
-                decay.append(param)
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        n_kept += param.numel()
 
-    groups: List[Dict] = []
-    if decay:
-        groups.append({"params": decay, "weight_decay": weight_decay})
-    if no_decay:
-        groups.append({"params": no_decay, "weight_decay": 0.0})
-    return groups
+        # Determine weight_decay for this parameter
+        module_type = name_to_module_type.get(name)
+        is_norm = module_type is not None and issubclass(module_type, _NO_DECAY_MODULE_TYPES)
+        is_bias = name.endswith(".bias") or name == "bias"
+        wd = 0.0 if (no_decay_on_norm_and_bias and (is_norm or is_bias)) else weight_decay
+
+        # Determine LR multiplier
+        lr_mult = _lr_multiplier_for(name, layer_lr_multipliers)
+
+        # Bin into the appropriate group
+        key = (lr_mult, wd)
+        if key not in groups_dict:
+            groups_dict[key] = {
+                "params": [],
+                "lr": base_lr * lr_mult,
+                "weight_decay": wd,
+                "lr_mult": lr_mult,           # custom field, preserved by torch.optim
+            }
+        groups_dict[key]["params"].append(param)
+
+    if not groups_dict:
+        raise RuntimeError(
+            "No trainable parameters left! Check your `frozen_patterns`."
+        )
+
+    logger.info(f"Trainable parameters: {n_kept / 1e6:.3f}M across "
+                f"{len(groups_dict)} optimizer group(s)")
+    return list(groups_dict.values())
 
 
 def build_optimizer(
@@ -91,28 +201,27 @@ def build_optimizer(
     weight_decay: float = 5e-4,
     momentum: float = 0.9,
     nesterov: bool = True,
-    betas: tuple = (0.9, 0.999),
+    betas: Tuple[float, float] = (0.9, 0.999),
     eps: float = 1e-8,
     no_decay_on_norm_and_bias: bool = True,
+    layer_lr_multipliers: Optional[Dict[str, float]] = None,
+    frozen_patterns: Optional[List[str]] = None,
 ) -> Optimizer:
-    """Factory returning a PyTorch optimizer with proper param grouping.
+    """Factory returning a PyTorch optimizer with proper parameter grouping.
 
-    Args:
-        model: network to optimize.
-        name: one of ``'adam'``, ``'adamw'``, ``'sgd'``.
-        lr: base learning rate.
-            - Adam/AdamW: ``3.5e-4`` is the BoT default.
-            - SGD: use ``0.01`` (or ``0.05`` with longer warmup).
-        weight_decay: L2 coefficient. Standard: ``5e-4``.
-        momentum: SGD momentum (unused for Adam variants).
-        nesterov: enable Nesterov momentum for SGD.
-        betas, eps: Adam/AdamW hyper-parameters.
-        no_decay_on_norm_and_bias: see ``build_param_groups``.
-
-    Returns:
-        A configured optimizer instance.
+    All the fine-grained logic (no-decay, freezing, per-layer LR) is
+    delegated to ``build_param_groups``. This function just dispatches
+    to the right ``torch.optim`` class with the grouped parameters.
     """
-    groups = build_param_groups(model, weight_decay, no_decay_on_norm_and_bias)
+    groups = build_param_groups(
+        model,
+        base_lr=lr,
+        weight_decay=weight_decay,
+        no_decay_on_norm_and_bias=no_decay_on_norm_and_bias,
+        layer_lr_multipliers=layer_lr_multipliers,
+        frozen_patterns=frozen_patterns,
+    )
+
     name = name.lower()
     if name == "adam":
         return torch.optim.Adam(groups, lr=lr, betas=betas, eps=eps)
@@ -121,22 +230,3 @@ def build_optimizer(
     if name == "sgd":
         return torch.optim.SGD(groups, lr=lr, momentum=momentum, nesterov=nesterov)
     raise ValueError(f"Unknown optimizer: '{name}'. Choose 'adam', 'adamw' or 'sgd'.")
-
-
-# =============================================================================
-# Smoke test
-# =============================================================================
-
-if __name__ == "__main__":
-    from deepsort.reid.models.osnet import osnet_x1_0
-
-    model = osnet_x1_0(num_classes=751)
-    optimizer = build_optimizer(model, name="adam", lr=3.5e-4, weight_decay=5e-4)
-
-    n_decay = sum(p.numel() for p in optimizer.param_groups[0]["params"])
-    n_no_decay = sum(p.numel() for p in optimizer.param_groups[1]["params"])
-    print(f"Group 0 (weight decay={optimizer.param_groups[0]['weight_decay']}): "
-          f"{n_decay / 1e6:.2f}M params")
-    print(f"Group 1 (weight decay={optimizer.param_groups[1]['weight_decay']}): "
-          f"{n_no_decay / 1e6:.2f}M params")
-    print("build_optimizer OK.")

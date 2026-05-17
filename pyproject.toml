@@ -76,10 +76,11 @@ where = ["src"]
 
 [project.scripts]
 trainrid = "deepsort.reid.entrypoints.train:main"    # run the script of model training process.
+finetunerid = "deepsort.reid.entrypoints.finetuning:main"
 evalrid = "deepsort.reid.entrypoints.evaluate:main"  # run the script of model evaluation process and building results.
 exportw = "deepsort.reid.entrypoints.export:main"    # run the script of model weights exportation into ONNX file format.
 
 # Run the script of inference of all the pipeline of deepSORT
 # on a video from file or web cam (two option)
 # using Re-ID pretrained model loaded from onnx or pt file (two option),
-runds = "deepsort.entrypoints.infer:main"    
+runds = "deepsort.entrypoints.infer:main"

@@ -61,6 +61,25 @@ optimizer:
   momentum: 0.9             # SGD only
   no_decay_on_norm_and_bias: true
 
+  # OPTIONAL: per-layer learning rate multipliers
+  # Use glob patterns on parameter names. First match wins.
+  # Effective LR = lr * multiplier.
+  # Standard fine-tuning recipe: tiny LR on backbone, full LR on head.
+  layer_lr_multipliers:
+    conv1.*: 0.1            # stem: 10% of base LR
+    conv2.*: 0.1            # stage 1
+    conv3.*: 0.1            # stage 2
+    conv4.*: 0.1            # stage 3
+    conv5.*: 0.1            # final pointwise
+    fc.*: 1.0               # projection: full LR
+    bnneck.*: 1.0           # BNNeck: full LR
+    classifier.*: 1.0       # head: full LR (it's fresh, needs to learn fast)
+
+  # OPTIONAL: explicit freezing patterns (hard freeze, no gradients)
+  # Equivalent of setting requires_grad=False.
+  # Use this OR `training.freeze_feature_layers`, not both.
+  frozen_patterns: []       # e.g. [conv1.*, conv2.*] to freeze only stem + stage1
+
 # optimizer:
 #   name: sgd
 #   lr: 0.01
@@ -92,6 +111,12 @@ training:
   log_every_n_steps: 50     # print step metrics every N iterations
   eval_freq: 1              # run validation every N epochs (1 = every epoch)
   debug: false              # enable DEBUG-level logs
+
+  # OPTIONAL: convenience flag for full backbone freezing.
+  # Equivalent to frozen_patterns: [conv1.*, conv2.*, conv3.*, conv4.*, conv5.*]
+  # Useful when fine-tuning on a small dataset and you only want to learn
+  # the head (faster, less risk of overfitting).
+  freeze_feature_layers: false
 
 # ----------------------------------------------------------------------------
 # Validation
