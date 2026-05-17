@@ -12,9 +12,6 @@ deterministic: false        # true = bit-exact reproducibility, ~10-20% slower
 # Device
 device: auto                # auto | cuda | cpu
 
-total_epochs: 120
-
-
 # ----------------------------------------------------------------------------
 # Data
 # ----------------------------------------------------------------------------

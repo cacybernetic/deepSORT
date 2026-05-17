@@ -1,0 +1,50 @@
+# ============================================================================
+# Re-ID model evaluation configuration
+# ============================================================================
+
+# Output: each run creates a unique sub-folder under output_dir.
+output_dir: ./results
+experiment_name: null         # null = auto-derive from checkpoint name
+include_timestamp: true       # append yyyy-mm-dd_HH-MM-SS to the folder
+
+# Checkpoint to evaluate (.pth from train.py)
+checkpoint: ./runs/reid_osnet_x0_5/checkpoints/best.pth
+
+# Fallback architecture (only used if checkpoint has no embedded config)
+model:
+  name: osnet_x0_5
+  feature_dim: 256
+  use_ibn: false
+
+# Dataset and val split. To get a fair comparison with training results,
+# use the SAME seed and val_ratio as the training config.
+data:
+  root: ./dataset
+  val_ratio: 0.2
+  num_query_per_id: 1
+  height: 256
+  width: 128
+  batch_size: 64
+  num_workers: 4
+  min_samples_per_id_train: 2
+  min_samples_per_id_val: 2
+
+# Evaluation protocol
+evaluation:
+  metric: cosine              # cosine | euclidean
+  ranks: [1, 5, 10, 20]
+  max_rank: 50
+  use_tta: true               # horizontal-flip test-time augmentation
+  seed: 42                    # must match training seed for the same val split
+
+# Reporting
+reports:
+  save_csv: true
+  save_plots: true
+  save_top_k_visualization: true
+  top_k_for_viz: 5            # # of gallery items to show per query
+  num_query_examples_viz: 8   # # of queries to visualize
+  embeddings_visualization: true
+  num_identities_for_viz: 15  # subsample N identities for the PCA scatter
+
+device: auto                  # auto | cuda | cpu

@@ -203,6 +203,7 @@ def extract_features(
     dataloader: DataLoader,
     device: Union[str, torch.device] = "cuda",
     use_tta: bool = True,
+    desc: Optional[str] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Run the model on a dataloader and concatenate embeddings + labels.
 
@@ -213,20 +214,30 @@ def extract_features(
         device: where to run inference.
         use_tta: average embedding of the input and its horizontal flip.
             Cheap, typically +0.5% mAP. Set to False for ONNX export.
+        desc: if given, wrap the iteration with a ``tqdm`` progress bar
+            using this string as label. ``None`` (default) means no bar —
+            useful when this function is chained inside a larger pipeline
+            that already shows progress.
 
     Returns:
         features: (N, D) float tensor on CPU.
         labels:   (N,)   long tensor on CPU.
     """
+    from tqdm import tqdm                                         # local import
+
     was_training = model.training
     model.eval()
     model.to(device)
 
+    iterator = dataloader if desc is None else tqdm(
+        dataloader, desc=desc, leave=False, dynamic_ncols=True,
+    )
+
     feats_list: List[torch.Tensor] = []
     labels_list: List[torch.Tensor] = []
 
-    for batch in dataloader:
-        imgs, labels = batch[0], batch[1]                              # ignore optional path
+    for batch in iterator:
+        imgs, labels = batch[0], batch[1]
         imgs = imgs.to(device, non_blocking=True)
 
         feats = model(imgs)

@@ -247,10 +247,23 @@ def run_validation(
     metric: str,
     ranks: List[int],
     use_tta: bool,
+    epoch: Optional[int] = None,
 ) -> Dict[str, float]:
-    """Run validation per the Bag-of-Tricks Re-ID protocol."""
-    q_feats, q_pids = extract_features(model, query_loader, device=device, use_tta=use_tta)
-    g_feats, g_pids = extract_features(model, gallery_loader, device=device, use_tta=use_tta)
+    """Run validation per the Bag-of-Tricks Re-ID protocol.
+
+    A ``tqdm`` progress bar is shown for each of the two extraction
+    passes (query, then gallery). Both bars use ``leave=False`` so they
+    disappear once validation completes — keeps the terminal clean.
+    """
+    desc_prefix = f"Val (ep {epoch + 1})" if epoch is not None else "Val"
+    q_feats, q_pids = extract_features(
+        model, query_loader, device=device, use_tta=use_tta,
+        desc=f"{desc_prefix} - query",
+    )
+    g_feats, g_pids = extract_features(
+        model, gallery_loader, device=device, use_tta=use_tta,
+        desc=f"{desc_prefix} - gallery",
+    )
     return evaluate_features(
         query_features=q_feats, query_pids=q_pids,
         gallery_features=g_feats, gallery_pids=g_pids,
@@ -566,6 +579,7 @@ def main() -> None:
             val_metrics = run_validation(
                 model, query_loader, gallery_loader, device,
                 metric=val_metric, ranks=val_ranks, use_tta=val_tta,
+                epoch=epoch,
             )
             logger.info(
                 f"Validation epoch {epoch + 1}: "
