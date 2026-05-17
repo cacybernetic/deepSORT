@@ -1,0 +1,43 @@
+# Video source: integer for webcam (0, 1, ...) or path to video file
+source: 0
+
+# Re-ID feature extractor (ONNX exported from our OSNet)
+reid:
+  model_path: ./runs/reid_osnet_x0_5/checkpoints/best.onnx
+  input_height: 256
+  input_width: 128
+  providers: [CPUExecutionProvider]   # add CUDAExecutionProvider if available
+
+# Object detector (YOLOv8 ONNX from Ultralytics)
+detector:
+  model_path: ./models/yolov8n.onnx
+  input_size: 640
+  conf_threshold: 0.4
+  iou_threshold: 0.5
+  class_filter: [0]                   # COCO class 0 = person
+  providers: [CPUExecutionProvider]
+
+# detector:
+#   model_path: ./models/yolov8n.pt     # .pt | .onnx | .engine | ...
+#   input_size: 640
+#   conf_threshold: 0.4
+#   iou_threshold: 0.5
+#   class_filter: [0]                   # COCO 0 = person; null = keep all classes
+#   device: cpu                         # cpu | cuda | cuda:0 | mps
+#   verbose: false
+
+# DeepSORT tracker
+tracker:
+  max_age: 30
+  n_init: 3
+  max_cosine_distance: 0.2
+  nn_budget: 100
+  max_iou_distance: 0.7
+
+# Output
+output:
+  display: true                       # show OpenCV window
+  save_video: null                    # null or "path/to/out.mp4"
+  show_fps: true
+  show_class: false
+  show_confidence: false
