@@ -1,0 +1,29 @@
+# Path to the PyTorch checkpoint to export
+checkpoint: ./runs/reid_osnet_x0_5/checkpoints/best.pth
+
+# Output ONNX file
+output_path: ./runs/reid_osnet_x0_5/checkpoints/best.onnx
+
+# Fallback model architecture (used only if the checkpoint has no embedded config)
+model:
+  name: osnet_x0_5
+  feature_dim: 256
+  use_ibn: false
+
+# Input shape
+input:
+  height: 256
+  width: 128
+  channels: 3
+
+# Export options
+export:
+  opset: 17
+  dynamic_batch: true       # allow variable batch size at inference
+  simplify: true            # run onnxsim after export
+  l2_normalize: true        # embed L2 norm in the graph
+  verify: true              # compare PyTorch vs ONNX outputs
+  verify_tolerance: 1.0e-4  # max acceptable abs diff per element
+  verify_batch_size: 4      # batch used for the verification forward pass
+
+device: cpu                 # device for export & verification (cpu is enough)

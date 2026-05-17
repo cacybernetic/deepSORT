@@ -3,7 +3,7 @@
 # ============================================================================
 
 # Output directory: contains checkpoints/, plots/, logs/, history.json
-output_dir: ./runs/reid_osnet_x1_0
+output_dir: ./runs/reid_osnet_x0_5
 
 # Reproducibility
 seed: 42
@@ -105,7 +105,7 @@ validation:
 # Checkpoint (lives under output_dir/checkpoints/)
 # ----------------------------------------------------------------------------
 checkpoint:
-  dir: ./runs/reid_osnet_x1_0/checkpoints
+  dir: ./runs/reid_osnet_x0_5/checkpoints
   max_checkpoints: 5            # keep the 5 most recent epoch_*.pth
   best_filename: best.pth       # name of the best-model file
   save_every_n_epochs: 1        # save every epoch (or every N to save disk I/O)
