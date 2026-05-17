@@ -37,10 +37,9 @@ dependencies = [
  	"opencv-python==4.13.0.92",
     "torch==2.8.0",
     "matplotlib==3.10.8",
-    "opencv-python==4.12.0.88",
     "torchvision==0.23.0",
     "torchinfo==1.8.0",  #: for model architecture building and printing
-    "tqdm==4.67.1",
+    "tqdm==4.67.3",
     # model building for deployment
     "onnx==1.21.0",
     "onnxruntime==1.23.2",

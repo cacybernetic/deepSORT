@@ -1,0 +1,21 @@
+
+optimizer:
+  name: adam
+  lr: 3.5e-4
+  weight_decay: 5.0e-4
+  no_decay_on_norm_and_bias: true
+# optimizer:
+#   name: sgd
+#   lr: 0.01
+#   weight_decay: 5.0e-4
+#   momentum: 0.9
+#   nesterov: true
+
+scheduler:
+  name: warmup_multi_step
+  warmup_epochs: 10
+  warmup_start_factor: 0.01
+  milestones: [40, 70]
+  gamma: 0.1
+
+total_epochs: 120
