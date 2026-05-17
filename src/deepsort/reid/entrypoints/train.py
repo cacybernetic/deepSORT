@@ -85,6 +85,24 @@ def build_dataloaders(cfg) -> Tuple[DataLoader, DataLoader, DataLoader, Any, Any
     train_tf = build_train_transforms(height=cfg.data.height, width=cfg.data.width)
     eval_tf = build_eval_transforms(height=cfg.data.height, width=cfg.data.width)
 
+    # Detect validation mode for clear logging. The semantics of
+    # cfg.data.val_ratio differs between modes (see make_train_val_split docs).
+    test_root = getattr(cfg.data, "test_root", None)
+    if test_root:
+        logger.info(
+            f"Validation source: SEPARATE test_root = '{test_root}' "
+            f"(using {cfg.data.val_ratio:.0%} of its identities for in-training validation)"
+        )
+        logger.info(
+            "The remaining test identities are untouched and available "
+            "for full final evaluation via `evalrid`."
+        )
+    else:
+        logger.info(
+            f"Validation source: SAME root as training "
+            f"(val_ratio={cfg.data.val_ratio:.0%} held out)"
+        )
+
     train_set, query_subset, gallery_subset = make_train_val_split(
         root=cfg.data.root,
         val_ratio=cfg.data.val_ratio,
@@ -94,6 +112,7 @@ def build_dataloaders(cfg) -> Tuple[DataLoader, DataLoader, DataLoader, Any, Any
         min_samples_per_id_train=getattr(cfg.data, "min_samples_per_id_train", 2),
         min_samples_per_id_val=getattr(cfg.data, "min_samples_per_id_val", None),
         seed=cfg.seed,
+        test_root=test_root,
     )
 
     sampler = RandomIdentitySampler(

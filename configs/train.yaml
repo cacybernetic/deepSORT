@@ -16,8 +16,17 @@ device: auto                # auto | cuda | cpu
 # Data
 # ----------------------------------------------------------------------------
 data:
-  root: ./dataset           # folder with id_xxxx/ sub-directories
-  val_ratio: 0.2            # fraction of identities held out for validation
+  root: ./dataset/train         # training data; in single-root mode also used for val
+
+  # Optional: separate validation source (Re-ID train/test split protocol).
+  # When set:
+  #   - training uses ALL of `root`
+  #   - validation uses `val_ratio` fraction of `test_root` identities
+  #   - the rest of `test_root` is reserved for final evaluation via evalrid
+  # When null (default): val is carved from `root` using `val_ratio`.
+  test_root: null               # e.g. ./dataset/test
+
+  val_ratio: 0.2            # fraction of (root or test_root) used for val
   num_query_per_id: 1       # query images per validation identity (gallery = rest)
   height: 256
   width: 128

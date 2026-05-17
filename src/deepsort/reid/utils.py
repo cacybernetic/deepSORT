@@ -318,31 +318,69 @@ def load_checkpoint(
 ) -> Dict[str, Any]:
     """Load a checkpoint and restore the given components.
 
-    Args:
-        filepath: path to a ``.pth`` checkpoint produced by ``save_checkpoint``
-            or ``save_best_model``.
-        model: if given, ``state['model']`` is loaded into it. The
-            ``'module.'`` DDP prefix is stripped automatically.
-        optimizer: if given, its state is restored from ``state['optimizer']``.
-        scheduler: if given, restored from ``state['scheduler']``.
-        device: ``map_location`` for ``torch.load``.
-        strict: forwarded to ``model.load_state_dict``.
+    Behaviour when ``strict=True`` (resume case): if any tensor in the
+    checkpoint has a shape that disagrees with the current model, we
+    intercept the failure and raise a descriptive RuntimeError that
+    explains the most common cause (training config drift — typically
+    a change in the number of identities) and lists the user's options
+    to recover. Without this, PyTorch raises a multi-line error that
+    only mentions the first mismatching layer.
 
-    Returns:
-        The full state dict (so the caller can read ``epoch``, ``best_metric``,
-        ``config``, and any other keys that were stored).
+    When ``strict=False`` (pretrained loading), shape mismatches are
+    silently filtered out — caller's responsibility.
     """
     filepath = Path(filepath)
     if not filepath.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {filepath}")
 
-    # weights_only=False because we persist optimizer / scheduler state.
     state = torch.load(filepath, map_location=device, weights_only=False)
 
     if model is not None and "model" in state:
         sd = state["model"]
         if any(k.startswith("module.") for k in sd):
             sd = {k.removeprefix("module."): v for k, v in sd.items()}
+
+        # In strict mode (= resume), pre-check shape consistency and emit
+        # an actionable error instead of letting torch raise something cryptic.
+        if strict:
+            current_sd = model.state_dict()
+            mismatches: List[Tuple[str, Tuple[int, ...], Tuple[int, ...]]] = []
+            for k, v in sd.items():
+                if k in current_sd and current_sd[k].shape != v.shape:
+                    mismatches.append(
+                        (k, tuple(v.shape), tuple(current_sd[k].shape))
+                    )
+            if mismatches:
+                lines = [
+                    "",
+                    f"Cannot resume from checkpoint: shape mismatch with the current model.",
+                    f"  Checkpoint : {filepath}",
+                    "",
+                    "  Mismatching tensors:",
+                ]
+                for k, ck_shape, cur_shape in mismatches:
+                    lines.append(
+                        f"    - {k}: checkpoint={ck_shape}, current model={cur_shape}"
+                    )
+                lines += [
+                    "",
+                    "Most common cause: the training configuration changed in a way that",
+                    "affects the model architecture (typically num_classes — i.e. the number",
+                    "of training identities differs between the run that produced the",
+                    "checkpoint and the current run).",
+                    "",
+                    "To proceed:",
+                    "  1) Revert your config to match the checkpoint (same dataset, same",
+                    "     val_ratio / test_root settings), and resume normally.",
+                    "  2) Start fresh: rename or delete the old checkpoint directory, then",
+                    "     run again (set checkpoint.resume: null to disable auto-resume).",
+                    "  3) Reuse the backbone only: run finetuning.py with reset.classifier=true",
+                    "     on the old checkpoint, then use the produced .pth as the new run's",
+                    "     `model.pretrained_weights` (and set checkpoint.resume: null).",
+                    "",
+                ]
+                raise RuntimeError("\n".join(lines))
+
         missing, unexpected = model.load_state_dict(sd, strict=strict)
         if not strict and (missing or unexpected):
             import warnings
@@ -468,32 +506,65 @@ def make_train_val_split(
     min_samples_per_id_train: int = 2,
     min_samples_per_id_val: Optional[int] = None,
     seed: int = 42,
+    test_root: Optional[PathLike] = None,
 ):
-    """Split a Re-ID directory into train / val_query / val_gallery datasets.
+    """Build train / val_query / val_gallery datasets.
 
-    Identity sets are kept **strictly disjoint** between train and val (the
-    correct Re-ID protocol: evaluating on identities the model has seen
-    inflates metrics).
+    Two operating modes depending on whether ``test_root`` is provided:
 
-    Within the validation identities, ``num_query_per_id`` images become
-    queries and the rest become gallery.
+    ===========================================================================
+    Mode 1 — SINGLE ROOT  (``test_root=None``, default)
+    ===========================================================================
+    Train and validation are CARVED from the SAME directory ``root``.
+    Identity sets are kept strictly disjoint between the two:
+
+        - identities split: (1 - val_ratio) used for training,
+                              val_ratio used for validation
+        - then within val identities: ``num_query_per_id`` images per ID
+                                       become queries, the rest become gallery.
+
+    Use this when you have a single dataset and no official train/test
+    split (e.g. a custom Re-ID dataset).
+
+    ===========================================================================
+    Mode 2 — SEPARATE TEST DIRECTORY  (``test_root`` provided)
+    ===========================================================================
+    Train and validation come from DIFFERENT directories:
+
+        - training set    : ALL of ``root``  (the full training corpus)
+        - validation set  : ``val_ratio`` fraction of identities in
+                            ``test_root``, split into query/gallery as above.
+
+    The remaining ``(1 - val_ratio)`` fraction of test_root is NOT touched
+    during training and remains available for full final evaluation via
+    ``evaluate.py``. Use this mode when your dataset has an official
+    train/test identity split (Market-1501, DukeMTMC-reID, MSMT17, ...).
+
+    ASSUMPTION (Re-ID protocol, not enforced by this function):
+        Identity sets of ``root`` and ``test_root`` must be DISJOINT.
+        Evaluating on identities the model has seen during training inflates
+        metrics and silently invalidates results.
 
     Args:
-        root: path containing one folder per identity.
-        val_ratio: fraction of identities reserved for validation.
-        num_query_per_id: query samples per validation identity.
-        transform_train: transform applied to train samples (augmented).
-        transform_eval: transform applied to val samples (deterministic).
+        root: training data directory (id_xxxx/img.jpg layout).
+        val_ratio: in Mode 1, fraction of `root` identities held out for
+            validation. In Mode 2, fraction of `test_root` identities used
+            for in-training validation. Range (0, 1).
+        num_query_per_id: query images per validation identity (the rest
+            become gallery for that identity).
+        transform_train: transform for training samples.
+        transform_eval: transform for validation samples (deterministic).
         min_samples_per_id_train: identities with fewer images are dropped
-            from training.
+            from training. Only applied to ``root``.
         min_samples_per_id_val: identities with fewer images are dropped
-            from validation. Defaults to ``num_query_per_id + 1``.
-        seed: controls the identity assignment to train/val.
+            from validation. Defaults to ``num_query_per_id + 1`` so each
+            kept identity has at least one query AND one gallery sample.
+        seed: controls the identity-level shuffle.
+        test_root: optional separate test directory; switches to Mode 2.
 
     Returns:
         ``(train_dataset, query_subset, gallery_subset)``.
     """
-    # Local import to avoid circular reference if dataset.py later imports utils
     from .dataset import ReIDDataset, scan_reid_directory
 
     if not 0.0 < val_ratio < 1.0:
@@ -501,7 +572,65 @@ def make_train_val_split(
     if min_samples_per_id_val is None:
         min_samples_per_id_val = num_query_per_id + 1
 
-    # Inventory identities
+    # =====================================================================
+    # Mode 2 — SEPARATE TEST DIRECTORY
+    # =====================================================================
+    if test_root is not None:
+        test_root_p = Path(test_root)
+        if not test_root_p.is_dir():
+            raise FileNotFoundError(f"test_root not found: {test_root_p}")
+
+        # Step 1: build the training dataset from ALL of `root`.
+        # No identity is reserved for validation — the test_root provides it.
+        train_set = ReIDDataset(
+            root=root,
+            transform=transform_train,
+            min_samples_per_id=min_samples_per_id_train,
+        )
+
+        # Step 2: list eligible identities in test_root and pick val_ratio of them.
+        test_raw = scan_reid_directory(test_root_p)
+        if not test_raw:
+            raise RuntimeError(f"No images found in test_root: {test_root_p}")
+        test_counts: Dict[str, int] = defaultdict(int)
+        for _, ident in test_raw:
+            test_counts[ident] += 1
+        eligible_test = sorted(
+            ident for ident, c in test_counts.items()
+            if c >= min_samples_per_id_val
+        )
+        if len(eligible_test) < 2:
+            raise RuntimeError(
+                f"Need at least 2 identities in test_root with "
+                f">= {min_samples_per_id_val} samples; got {len(eligible_test)}. "
+                f"Lower min_samples_per_id_val or check the data."
+            )
+
+        # Reproducible subsample. Sorting after shuffle gives a stable
+        # ordering for downstream label assignment.
+        rng = random.Random(seed)
+        shuffled = list(eligible_test)
+        rng.shuffle(shuffled)
+        n_val = max(1, int(round(len(shuffled) * val_ratio)))
+        n_val = min(n_val, len(shuffled))
+        val_ids = sorted(shuffled[:n_val])
+
+        # Step 3: build the val dataset restricted to those identities,
+        # then split query/gallery using the same helper as Mode 1.
+        val_set = ReIDDataset(
+            root=test_root_p,
+            transform=transform_eval,
+            identities_subset=val_ids,
+            min_samples_per_id=min_samples_per_id_val,
+        )
+        query_subset, gallery_subset = split_query_gallery(
+            val_set, num_query_per_id=num_query_per_id, seed=seed
+        )
+        return train_set, query_subset, gallery_subset
+
+    # =====================================================================
+    # Mode 1 — SINGLE ROOT (original behavior preserved)
+    # =====================================================================
     raw = scan_reid_directory(root)
     counts: Dict[str, int] = defaultdict(int)
     for _, identity in raw:
@@ -517,7 +646,6 @@ def make_train_val_split(
             f"(after filtering by min sample count)"
         )
 
-    # Disjoint identity split
     rng = random.Random(seed)
     shuffled = list(eligible)
     rng.shuffle(shuffled)
@@ -526,15 +654,12 @@ def make_train_val_split(
     val_ids = sorted(shuffled[:n_val])
     train_ids = sorted(shuffled[n_val:])
 
-    # Build train dataset (apply per-set min sample filter)
     train_set = ReIDDataset(
         root=root,
         transform=transform_train,
         identities_subset=train_ids,
         min_samples_per_id=min_samples_per_id_train,
     )
-
-    # Build val dataset, then split into query/gallery
     val_set = ReIDDataset(
         root=root,
         transform=transform_eval,
@@ -544,8 +669,87 @@ def make_train_val_split(
     query_subset, gallery_subset = split_query_gallery(
         val_set, num_query_per_id=num_query_per_id, seed=seed
     )
-
     return train_set, query_subset, gallery_subset
+
+
+def build_query_gallery_from_paths(
+    query_root: PathLike,
+    gallery_root: PathLike,
+    transform: Optional[Callable] = None,
+    min_samples_per_id: int = 1,
+):
+    """Build query and gallery datasets from two pre-split directories.
+
+    This is the canonical Re-ID evaluation layout (Market-1501, DukeMTMC-reID,
+    MSMT17, ...). The two directories share identity names but NOT samples;
+    the gallery typically contains many more identities than the query.
+
+    Crucial implementation detail — UNIFIED LABEL MAPPING:
+        We scan BOTH directories first, take the union of identity names,
+        and build a single deterministic ``identity_name -> int label``
+        mapping (sorted alphabetically). The same map is then passed to
+        both ``ReIDDataset`` instances. Without this, each dataset would
+        compute its own mapping based on its own contents, and the SAME
+        identity name (e.g. ``id_0042``) would receive DIFFERENT integer
+        labels in query vs gallery — silently breaking CMC and mAP.
+
+    Args:
+        query_root:   directory containing one sub-folder per identity
+                      (typical Re-ID layout: ``id_xxxx/img.jpg``).
+        gallery_root: same structure as query_root.
+        transform:    eval-time transform applied to both.
+        min_samples_per_id: identities with fewer images are dropped from
+            the corresponding dataset (applied independently to each).
+
+    Returns:
+        ``(query_subset, gallery_subset)`` as ``torch.utils.data.Subset``
+        instances wrapping the underlying ``ReIDDataset`` objects. Using
+        Subsets keeps the downstream code (DataLoader, visualization)
+        uniform with the auto-split branch of ``make_train_val_split``.
+    """
+    from torch.utils.data import Subset
+    from .dataset import ReIDDataset, scan_reid_directory
+
+    query_root = Path(query_root)
+    gallery_root = Path(gallery_root)
+    if not query_root.is_dir():
+        raise FileNotFoundError(f"Query root not found: {query_root}")
+    if not gallery_root.is_dir():
+        raise FileNotFoundError(f"Gallery root not found: {gallery_root}")
+
+    # Scan both to discover all identity names
+    q_raw = scan_reid_directory(query_root)
+    g_raw = scan_reid_directory(gallery_root)
+    if not q_raw:
+        raise RuntimeError(f"No images found in query_root: {query_root}")
+    if not g_raw:
+        raise RuntimeError(f"No images found in gallery_root: {gallery_root}")
+
+    # Union of identity names → unified deterministic mapping
+    all_identities = sorted(
+        {ident for _, ident in q_raw} | {ident for _, ident in g_raw}
+    )
+    id_to_label_map = {ident: i for i, ident in enumerate(all_identities)}
+
+    # Build the two datasets with the SAME mapping
+    query_ds = ReIDDataset(
+        root=query_root,
+        transform=transform,
+        min_samples_per_id=min_samples_per_id,
+        id_to_label_map=id_to_label_map,
+    )
+    gallery_ds = ReIDDataset(
+        root=gallery_root,
+        transform=transform,
+        min_samples_per_id=min_samples_per_id,
+        id_to_label_map=id_to_label_map,
+    )
+
+    # Wrap in Subset so callers can use the same access patterns as the
+    # ones returned by make_train_val_split (Subset.indices, Subset.dataset).
+    query_subset = Subset(query_ds, list(range(len(query_ds))))
+    gallery_subset = Subset(gallery_ds, list(range(len(gallery_ds))))
+    return query_subset, gallery_subset
 
 
 # =============================================================================
