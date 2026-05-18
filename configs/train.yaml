@@ -35,6 +35,14 @@ data:
   min_samples_per_id_train: 2
   min_samples_per_id_val: 2  # null = num_query_per_id + 1
 
+    # --- Dataset scanning options ---
+  scan:
+    cache_dir: null           # null = <root>/.reid_cache/ ; or set a global path
+    paranoid: false           # full pixel decode (slower but bulletproof)
+    workers: 8                # parallel validation threads
+    force_rescan: false       # set true once to rebuild a stale cache
+    use_cache: true
+
 # ----------------------------------------------------------------------------
 # Model
 # ----------------------------------------------------------------------------

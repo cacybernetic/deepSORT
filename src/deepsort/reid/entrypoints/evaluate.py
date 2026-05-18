@@ -50,6 +50,7 @@ Usage
 ------------------------------------------------------------------------
     python -m deepsort.reid.entrypoints.evaluate -c configs/eval.yaml
 """
+
 from __future__ import annotations
 
 import argparse
@@ -61,7 +62,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import matplotlib
-matplotlib.use("Agg")                                       # headless
+
+matplotlib.use("Agg")  # headless
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -71,15 +73,20 @@ from loguru import logger
 from torch.utils.data import DataLoader
 
 from deepsort.reid.augmentations import build_eval_transforms
+from deepsort.reid.entrypoints.utils import (
+    load_config,
+    log_config,
+    namespace_to_dict,
+    setup_training_logger,
+)
 from deepsort.reid.metrics import compute_distance_matrix, extract_features
 from deepsort.reid.models import osnet as osnet_module
 from deepsort.reid.utils import (
-    get_device, make_train_val_split, set_seed, build_query_gallery_from_paths
+    build_query_gallery_from_paths,
+    get_device,
+    make_train_val_split,
+    set_seed,
 )
-from deepsort.reid.entrypoints.utils import (
-    load_config, log_config, namespace_to_dict, setup_training_logger,
-)
-
 
 # =============================================================================
 # Educational content
@@ -127,18 +134,26 @@ METRIC_EXPLANATIONS: Dict[str, str] = {
 def _interpret_metric(name: str, value: float) -> str:
     """Produce a short human-readable verdict for a metric value."""
     if name in ("mAP", "rank_1"):
-        if value >= 0.75: return "excellent"
-        if value >= 0.60: return "good"
-        if value >= 0.40: return "fair"
+        if value >= 0.75:
+            return "excellent"
+        if value >= 0.60:
+            return "good"
+        if value >= 0.40:
+            return "fair"
         return "needs improvement"
     if name in ("rank_5", "rank_10"):
-        if value >= 0.95: return "excellent"
-        if value >= 0.85: return "good"
+        if value >= 0.95:
+            return "excellent"
+        if value >= 0.85:
+            return "good"
         return "fair"
     if name == "distance_gap":
-        if value >= 0.5:  return "excellent separation"
-        if value >= 0.3:  return "good separation"
-        if value >= 0.15: return "moderate separation"
+        if value >= 0.5:
+            return "excellent separation"
+        if value >= 0.3:
+            return "good separation"
+        if value >= 0.15:
+            return "moderate separation"
         return "weak separation"
     return ""
 
@@ -146,6 +161,7 @@ def _interpret_metric(name: str, value: float) -> str:
 # =============================================================================
 # Model building (mirrors train.py)
 # =============================================================================
+
 
 def resolve_model_config(state: Dict[str, Any], fallback) -> Dict[str, Any]:
     embedded = state.get("config")
@@ -171,6 +187,7 @@ def build_model(model_cfg: Dict[str, Any], num_classes: int) -> torch.nn.Module:
 # =============================================================================
 # Detailed metric computation (per-query + per-identity)
 # =============================================================================
+
 
 def compute_detailed_metrics(
     distmat: np.ndarray,
@@ -230,13 +247,15 @@ def compute_detailed_metrics(
         # Rank at which the FIRST correct match appears (1-indexed)
         first_rank = int(np.argmax(ranked_matches) + 1)
 
-        per_query_info.append({
-            "q_idx": q_idx,
-            "q_pid": int(q_pids[q_idx]),
-            "AP": ap,
-            "first_correct_rank": first_rank,
-            "num_relevant": num_rel,
-        })
+        per_query_info.append(
+            {
+                "q_idx": q_idx,
+                "q_pid": int(q_pids[q_idx]),
+                "AP": ap,
+                "first_correct_rank": first_rank,
+                "num_relevant": num_rel,
+            }
+        )
         valid_query_indices.append(q_idx)
 
     if not all_cmc:
@@ -272,7 +291,7 @@ def compute_distance_distributions(
     The full Q×G matrix can be huge, so we subsample uniformly. The
     means we report later are still representative.
     """
-    same = (g_pids[None, :] == q_pids[:, None])
+    same = g_pids[None, :] == q_pids[:, None]
     pos_d = distmat[same]
     neg_d = distmat[~same]
     if len(pos_d) > max_samples:
@@ -286,7 +305,10 @@ def compute_distance_distributions(
 # Plotting
 # =============================================================================
 
-def plot_cmc_curve(cmc: np.ndarray, ranks_highlight: Sequence[int], output: Path) -> None:
+
+def plot_cmc_curve(
+    cmc: np.ndarray, ranks_highlight: Sequence[int], output: Path
+) -> None:
     """The classic Re-ID plot: rank on x-axis, accuracy on y-axis."""
     fig, ax = plt.subplots(figsize=(10, 6))
     x = np.arange(1, len(cmc) + 1)
@@ -296,9 +318,13 @@ def plot_cmc_curve(cmc: np.ndarray, ranks_highlight: Sequence[int], output: Path
         if r <= len(cmc):
             v = cmc[r - 1]
             ax.scatter([r], [v], color="tab:red", s=60, zorder=5)
-            ax.annotate(f"R-{r}: {v:.3f}", xy=(r, v),
-                        xytext=(r + 0.5, v - 0.05),
-                        fontsize=10, color="tab:red")
+            ax.annotate(
+                f"R-{r}: {v:.3f}",
+                xy=(r, v),
+                xytext=(r + 0.5, v - 0.05),
+                fontsize=10,
+                color="tab:red",
+            )
     ax.set_xlabel("Rank")
     ax.set_ylabel("Cumulative matching accuracy")
     ax.set_title("CMC curve — how often a correct match is in the top-K")
@@ -313,10 +339,20 @@ def plot_ap_histogram(per_query_aps: np.ndarray, mAP: float, output: Path) -> No
     """Distribution of per-query AP; spotting hard queries quickly."""
     fig, ax = plt.subplots(figsize=(10, 6))
     ax.hist(per_query_aps, bins=30, color="tab:green", alpha=0.7, edgecolor="white")
-    ax.axvline(mAP, color="tab:red", linestyle="--", linewidth=2,
-               label=f"mean (mAP) = {mAP:.3f}")
-    ax.axvline(np.median(per_query_aps), color="tab:orange", linestyle="--",
-               linewidth=2, label=f"median = {np.median(per_query_aps):.3f}")
+    ax.axvline(
+        mAP,
+        color="tab:red",
+        linestyle="--",
+        linewidth=2,
+        label=f"mean (mAP) = {mAP:.3f}",
+    )
+    ax.axvline(
+        np.median(per_query_aps),
+        color="tab:orange",
+        linestyle="--",
+        linewidth=2,
+        label=f"median = {np.median(per_query_aps):.3f}",
+    )
     ax.set_xlabel("Average Precision (per query)")
     ax.set_ylabel("Number of queries")
     ax.set_title("Per-query AP distribution — left tail = hard queries")
@@ -327,19 +363,32 @@ def plot_ap_histogram(per_query_aps: np.ndarray, mAP: float, output: Path) -> No
     plt.close(fig)
 
 
-def plot_distance_distributions(pos_d: np.ndarray, neg_d: np.ndarray, output: Path) -> None:
+def plot_distance_distributions(
+    pos_d: np.ndarray, neg_d: np.ndarray, output: Path
+) -> None:
     """Positive vs negative pair distances — the visual sanity check.
 
     Two well-separated histograms = the model has learned identity-
     discriminative features. Overlap = ambiguity, room for improvement.
     """
     fig, ax = plt.subplots(figsize=(10, 6))
-    bins = np.linspace(min(pos_d.min(), neg_d.min()),
-                        max(pos_d.max(), neg_d.max()), 60)
-    ax.hist(pos_d, bins=bins, alpha=0.6, label=f"Same identity (μ={pos_d.mean():.3f})",
-            color="tab:green", edgecolor="white")
-    ax.hist(neg_d, bins=bins, alpha=0.6, label=f"Different identity (μ={neg_d.mean():.3f})",
-            color="tab:red", edgecolor="white")
+    bins = np.linspace(min(pos_d.min(), neg_d.min()), max(pos_d.max(), neg_d.max()), 60)
+    ax.hist(
+        pos_d,
+        bins=bins,
+        alpha=0.6,
+        label=f"Same identity (μ={pos_d.mean():.3f})",
+        color="tab:green",
+        edgecolor="white",
+    )
+    ax.hist(
+        neg_d,
+        bins=bins,
+        alpha=0.6,
+        label=f"Different identity (μ={neg_d.mean():.3f})",
+        color="tab:red",
+        edgecolor="white",
+    )
     gap = neg_d.mean() - pos_d.mean()
     ax.set_xlabel("Cosine distance")
     ax.set_ylabel("Pair count")
@@ -351,19 +400,27 @@ def plot_distance_distributions(pos_d: np.ndarray, neg_d: np.ndarray, output: Pa
     plt.close(fig)
 
 
-def plot_per_identity_ap(per_id_df: pd.DataFrame, output: Path, top_n: int = 30) -> None:
+def plot_per_identity_ap(
+    per_id_df: pd.DataFrame, output: Path, top_n: int = 30
+) -> None:
     """Bar chart of average AP per identity, sorted ascending (hardest first)."""
     df = per_id_df.sort_values("mean_AP").head(top_n)
     fig, ax = plt.subplots(figsize=(12, max(6, len(df) * 0.25)))
-    bars = ax.barh(df["identity_name"], df["mean_AP"],
-                    color=plt.cm.RdYlGn(df["mean_AP"].values))
+    bars = ax.barh(
+        df["identity_name"], df["mean_AP"], color=plt.cm.RdYlGn(df["mean_AP"].values)
+    )
     ax.set_xlabel("Mean AP")
     ax.set_title(f"Hardest {top_n} identities (lowest AP)")
     ax.set_xlim(0, 1)
     ax.grid(True, axis="x", alpha=0.3)
     for bar, val in zip(bars, df["mean_AP"]):
-        ax.text(val + 0.01, bar.get_y() + bar.get_height() / 2,
-                f"{val:.2f}", va="center", fontsize=8)
+        ax.text(
+            val + 0.01,
+            bar.get_y() + bar.get_height() / 2,
+            f"{val:.2f}",
+            va="center",
+            fontsize=8,
+        )
     fig.tight_layout()
     fig.savefig(output, dpi=120, bbox_inches="tight")
     plt.close(fig)
@@ -401,12 +458,19 @@ def plot_pca_embeddings(
     fig, ax = plt.subplots(figsize=(11, 8))
     cmap = plt.cm.tab20
     for i, pid in enumerate(unique):
-        m = (y == pid)
-        ax.scatter(proj[m, 0], proj[m, 1],
-                    color=cmap(i % cmap.N), s=40, alpha=0.7,
-                    label=label_to_name.get(int(pid), str(pid)),
-                    edgecolors="white", linewidths=0.5)
-    ax.set_xlabel("PC1"); ax.set_ylabel("PC2")
+        m = y == pid
+        ax.scatter(
+            proj[m, 0],
+            proj[m, 1],
+            color=cmap(i % cmap.N),
+            s=40,
+            alpha=0.7,
+            label=label_to_name.get(int(pid), str(pid)),
+            edgecolors="white",
+            linewidths=0.5,
+        )
+    ax.set_xlabel("PC1")
+    ax.set_ylabel("PC2")
     ax.set_title(f"Feature space (PCA 2D) — {len(unique)} identities subsampled")
     ax.legend(loc="center left", bbox_to_anchor=(1.0, 0.5), fontsize=8)
     ax.grid(True, alpha=0.3)
@@ -435,9 +499,11 @@ def plot_retrieval_examples(
         if img is not None:
             ax.imshow(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
         ax.set_title("Query", fontsize=10)
-        ax.set_xticks([]); ax.set_yticks([])
+        ax.set_xticks([])
+        ax.set_yticks([])
         for spine in ax.spines.values():
-            spine.set_edgecolor("black"); spine.set_linewidth(1.5)
+            spine.set_edgecolor("black")
+            spine.set_linewidth(1.5)
 
         # Top-K gallery
         for c in range(k):
@@ -446,12 +512,17 @@ def plot_retrieval_examples(
             if img is not None:
                 ax.imshow(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
             ok = correctness_per_query[r][c]
-            ax.set_title(f"R-{c+1} {'✓' if ok else '✗'}", fontsize=10,
-                         color="green" if ok else "red")
-            ax.set_xticks([]); ax.set_yticks([])
+            ax.set_title(
+                f"R-{c + 1} {'✓' if ok else '✗'}",
+                fontsize=10,
+                color="green" if ok else "red",
+            )
+            ax.set_xticks([])
+            ax.set_yticks([])
             color = "green" if ok else "red"
             for spine in ax.spines.values():
-                spine.set_edgecolor(color); spine.set_linewidth(3)
+                spine.set_edgecolor(color)
+                spine.set_linewidth(3)
 
     fig.suptitle("Retrieval examples — green = correct, red = wrong", fontsize=12)
     fig.tight_layout()
@@ -462,6 +533,7 @@ def plot_retrieval_examples(
 # =============================================================================
 # Summary report generation
 # =============================================================================
+
 
 def write_summary_report(
     summary_path: Path,
@@ -486,25 +558,35 @@ def write_summary_report(
     # Build recommendations based on the actual numbers
     recs: List[str] = []
     if mAP < 0.4:
-        recs.append("- mAP is low: consider more training epochs, a larger model, "
-                    "or more identities in the train set.")
+        recs.append(
+            "- mAP is low: consider more training epochs, a larger model, "
+            "or more identities in the train set."
+        )
     if mAP < 0.6 and rank1 > 0.8:
-        recs.append("- Rank-1 is high but mAP is moderate: the model finds 'a' "
-                    "correct match but ranks 'all' correct matches inconsistently. "
-                    "Train longer; consider stronger triplet mining (larger P, K).")
+        recs.append(
+            "- Rank-1 is high but mAP is moderate: the model finds 'a' "
+            "correct match but ranks 'all' correct matches inconsistently. "
+            "Train longer; consider stronger triplet mining (larger P, K)."
+        )
     if gap < 0.3:
-        recs.append("- Distance gap is small: the feature space is not well "
-                    "separated. Increase triplet weight, train longer, or check "
-                    "data quality (mislabeled identities, low resolution).")
+        recs.append(
+            "- Distance gap is small: the feature space is not well "
+            "separated. Increase triplet weight, train longer, or check "
+            "data quality (mislabeled identities, low resolution)."
+        )
     if not recs:
-        recs.append("- Numbers look healthy. Consider exporting to ONNX and "
-                    "deploying for tracking benchmarks.")
+        recs.append(
+            "- Numbers look healthy. Consider exporting to ONNX and "
+            "deploying for tracking benchmarks."
+        )
 
     lines: List[str] = []
     add = lines.append
     bar = "=" * 70
 
-    add(bar); add("Re-ID Model Evaluation Summary"); add(bar)
+    add(bar)
+    add("Re-ID Model Evaluation Summary")
+    add(bar)
     add(f"Checkpoint     : {ckpt_path}")
     add(f"Trained epoch  : {state.get('epoch', 'unknown')}")
     add(f"Trained best   : {state.get('best_metric', 'unknown')}")
@@ -514,17 +596,28 @@ def write_summary_report(
     add(f"Gallery images : {n_gallery}")
     add(f"Valid queries  : {n_valid}  (queries with at least one match in gallery)")
     add(f"Metric         : {cfg.evaluation.metric}")
-    add(""); add(bar); add("KEY METRICS"); add(bar)
+    add("")
+    add(bar)
+    add("KEY METRICS")
+    add(bar)
     add(f"mAP            : {mAP:.4f}   ({_interpret_metric('mAP', mAP)})")
     for r in ranks:
         if r <= len(cmc):
             v = float(cmc[r - 1])
             add(f"Rank-{r:<2}        : {v:.4f}   ({_interpret_metric(f'rank_{r}', v)})")
-    add(""); add(bar); add("SEPARABILITY"); add(bar)
+    add("")
+    add(bar)
+    add("SEPARABILITY")
+    add(bar)
     add(f"Same-id distance mean      : {pos_d_mean:.4f}")
     add(f"Different-id distance mean : {neg_d_mean:.4f}")
-    add(f"Gap                        : {gap:.4f}   ({_interpret_metric('distance_gap', gap)})")
-    add(""); add(bar); add("WHAT EACH METRIC MEANS"); add(bar)
+    add(
+        f"Gap                        : {gap:.4f}   ({_interpret_metric('distance_gap', gap)})"
+    )
+    add("")
+    add(bar)
+    add("WHAT EACH METRIC MEANS")
+    add(bar)
     add("mAP       — " + METRIC_EXPLANATIONS["mAP"])
     add("")
     add("Rank-1    — " + METRIC_EXPLANATIONS["rank_1"])
@@ -532,14 +625,26 @@ def write_summary_report(
     add("Rank-5/10 — " + METRIC_EXPLANATIONS["rank_5"])
     add("")
     add("Gap       — " + METRIC_EXPLANATIONS["distance_gap"])
-    add(""); add(bar); add("HARDEST QUERIES (lowest AP)"); add(bar)
+    add("")
+    add(bar)
+    add("HARDEST QUERIES (lowest AP)")
+    add(bar)
     add(hardest.to_string(index=False))
-    add(""); add(bar); add("EASIEST QUERIES (highest AP)"); add(bar)
+    add("")
+    add(bar)
+    add("EASIEST QUERIES (highest AP)")
+    add(bar)
     add(easiest.to_string(index=False))
-    add(""); add(bar); add("RECOMMENDATIONS"); add(bar)
+    add("")
+    add(bar)
+    add("RECOMMENDATIONS")
+    add(bar)
     for r in recs:
         add(r)
-    add(""); add(bar); add("END OF REPORT"); add(bar)
+    add("")
+    add(bar)
+    add("END OF REPORT")
+    add(bar)
 
     summary_path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -547,6 +652,7 @@ def write_summary_report(
 # =============================================================================
 # Main
 # =============================================================================
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Comprehensive Re-ID evaluation")
@@ -581,7 +687,9 @@ def main() -> None:
 
     # -------- Reproducibility & device --------
     set_seed(cfg.evaluation.seed)
-    device = get_device() if str(cfg.device).lower() == "auto" else torch.device(cfg.device)
+    device = (
+        get_device() if str(cfg.device).lower() == "auto" else torch.device(cfg.device)
+    )
     logger.info(f"Device: {device}")
 
     # -------- Load checkpoint --------
@@ -610,17 +718,38 @@ def main() -> None:
         logger.info("Evaluation mode: EXPLICIT (separate query_root + gallery_root)")
         logger.info(f"  query_root   : {query_root}")
         logger.info(f"  gallery_root : {gallery_root}")
+        scan_cfg = getattr(cfg.data, "scan", None)
+        scan_kwargs = {}
+        if scan_cfg is not None:
+            scan_kwargs = dict(
+                cache_dir=getattr(scan_cfg, "cache_dir", None),
+                paranoid_scan=getattr(scan_cfg, "paranoid", False),
+                scan_workers=getattr(scan_cfg, "workers", 8),
+                force_rescan=getattr(scan_cfg, "force_rescan", False),
+                use_scan_cache=getattr(scan_cfg, "use_cache", True),
+            )
         query_subset, gallery_subset = build_query_gallery_from_paths(
             query_root=query_root,
             gallery_root=gallery_root,
             transform=eval_tf,
             min_samples_per_id=int(getattr(cfg.data, "min_samples_per_id_val", 1)),
+            **scan_kwargs,
         )
     else:
         if query_root or gallery_root:
             logger.warning(
                 "Only one of query_root/gallery_root was provided. Both are "
                 "required for EXPLICIT mode — falling back to AUTO-SPLIT."
+            )
+        scan_cfg = getattr(cfg.data, "scan", None)
+        scan_kwargs = {}
+        if scan_cfg is not None:
+            scan_kwargs = dict(
+                cache_dir=getattr(scan_cfg, "cache_dir", None),
+                paranoid_scan=getattr(scan_cfg, "paranoid", False),
+                scan_workers=getattr(scan_cfg, "workers", 8),
+                force_rescan=getattr(scan_cfg, "force_rescan", False),
+                use_scan_cache=getattr(scan_cfg, "use_cache", True),
             )
         logger.info("Evaluation mode: AUTO-SPLIT (val carved from a single root)")
         train_set, query_subset, gallery_subset = make_train_val_split(
@@ -632,8 +761,9 @@ def main() -> None:
             min_samples_per_id_train=cfg.data.min_samples_per_id_train,
             min_samples_per_id_val=cfg.data.min_samples_per_id_val,
             seed=cfg.evaluation.seed,
+            **scan_kwargs,
         )
-        del train_set                            # not needed for evaluation
+        del train_set  # not needed for evaluation
 
     # In both modes, query_subset and gallery_subset are torch.utils.data.Subset
     # instances. The label mapping is consistent between them because:
@@ -642,7 +772,7 @@ def main() -> None:
     #                 id_to_label_map (see build_query_gallery_from_paths).
     query_dataset = query_subset.dataset
     gallery_dataset = gallery_subset.dataset
-    label_to_name = query_dataset.label_to_id        # works for both modes
+    label_to_name = query_dataset.label_to_id  # works for both modes
 
     # Build model with the right num_classes (read from checkpoint)
     model_cfg = resolve_model_config(state, cfg.model)
@@ -663,23 +793,31 @@ def main() -> None:
     logger.info(f"Gallery images : {len(gallery_subset)}")
 
     nw = cfg.data.num_workers
-    query_loader = DataLoader(query_subset, batch_size=cfg.data.batch_size,
-                              shuffle=False, num_workers=nw)
-    gallery_loader = DataLoader(gallery_subset, batch_size=cfg.data.batch_size,
-                                shuffle=False, num_workers=nw)
+    query_loader = DataLoader(
+        query_subset, batch_size=cfg.data.batch_size, shuffle=False, num_workers=nw
+    )
+    gallery_loader = DataLoader(
+        gallery_subset, batch_size=cfg.data.batch_size, shuffle=False, num_workers=nw
+    )
 
     # -------- Educational log: feature extraction --------
     logger.info("─" * 70)
     logger.info("Extracting features ... (1/4)")
-    logger.info("Why: the Re-ID model maps each image to a fixed-size embedding "
-                "vector. Similar people → similar embeddings.")
+    logger.info(
+        "Why: the Re-ID model maps each image to a fixed-size embedding "
+        "vector. Similar people → similar embeddings."
+    )
     q_feats, q_pids = extract_features(
-        model, query_loader, device=device,
+        model,
+        query_loader,
+        device=device,
         use_tta=cfg.evaluation.use_tta,
         desc="Query features",
     )
     g_feats, g_pids = extract_features(
-        model, gallery_loader, device=device,
+        model,
+        gallery_loader,
+        device=device,
         use_tta=cfg.evaluation.use_tta,
         desc="Gallery features",
     )
@@ -690,8 +828,10 @@ def main() -> None:
     # -------- Distance matrix --------
     logger.info("─" * 70)
     logger.info("Computing pairwise distance matrix ... (2/4)")
-    logger.info("Why: a (Q × G) matrix of distances lets us rank gallery items "
-                "from closest to farthest for each query.")
+    logger.info(
+        "Why: a (Q × G) matrix of distances lets us rank gallery items "
+        "from closest to farthest for each query."
+    )
     distmat_t = compute_distance_matrix(q_feats, g_feats, metric=cfg.evaluation.metric)
     distmat = distmat_t.cpu().numpy()
     q_pids_np = q_pids.numpy()
@@ -701,12 +841,17 @@ def main() -> None:
     # -------- Metrics --------
     logger.info("─" * 70)
     logger.info("Computing CMC + mAP ... (3/4)")
-    logger.info("Protocol: Market-1501 (Zheng et al., ICCV 2015). "
-                "For each query, rank gallery by distance, then compute:")
+    logger.info(
+        "Protocol: Market-1501 (Zheng et al., ICCV 2015). "
+        "For each query, rank gallery by distance, then compute:"
+    )
     logger.info("  · CMC@k : has at least one correct match appeared in top-k?")
     logger.info("  · AP    : average precision over ALL correct matches.")
     results = compute_detailed_metrics(
-        distmat, q_pids_np, g_pids_np, max_rank=cfg.evaluation.max_rank,
+        distmat,
+        q_pids_np,
+        g_pids_np,
+        max_rank=cfg.evaluation.max_rank,
     )
     mAP = results["mAP"]
     cmc = results["cmc"]
@@ -719,13 +864,17 @@ def main() -> None:
     for r in cfg.evaluation.ranks:
         if r <= len(cmc):
             v = float(cmc[r - 1])
-            logger.info(f"  Rank-{r:<3}   = {v:.4f}   ({_interpret_metric(f'rank_{r}', v)})")
+            logger.info(
+                f"  Rank-{r:<3}   = {v:.4f}   ({_interpret_metric(f'rank_{r}', v)})"
+            )
 
     # Distance separability diagnostic
     pos_d, neg_d = compute_distance_distributions(distmat, q_pids_np, g_pids_np)
     pos_mean, neg_mean = float(pos_d.mean()), float(neg_d.mean())
     gap = float(abs(neg_mean - pos_mean))
-    logger.info(f"  Distance gap = {gap:.4f}   ({_interpret_metric('distance_gap', gap)})")
+    logger.info(
+        f"  Distance gap = {gap:.4f}   ({_interpret_metric('distance_gap', gap)})"
+    )
 
     # -------- CSVs --------
     logger.info("─" * 70)
@@ -738,28 +887,44 @@ def main() -> None:
             if r <= len(cmc):
                 rank_rows.append({"metric": f"Rank-{r}", "value": float(cmc[r - 1])})
         summary_df = pd.DataFrame(
-            [{"metric": "mAP", "value": mAP}] + rank_rows
-            + [{"metric": "distance_gap", "value": gap},
-               {"metric": "num_valid_queries", "value": n_valid}]
+            [{"metric": "mAP", "value": mAP}]
+            + rank_rows
+            + [
+                {"metric": "distance_gap", "value": gap},
+                {"metric": "num_valid_queries", "value": n_valid},
+            ]
         )
         summary_df.to_csv(csv_dir / "summary_metrics.csv", index=False)
 
         # Per-query
         per_query_df = pd.DataFrame(per_query_info)
         per_query_df["identity_name"] = per_query_df["q_pid"].map(
-            lambda p: label_to_name.get(int(p), str(p)))
+            lambda p: label_to_name.get(int(p), str(p))
+        )
         per_query_df = per_query_df[
-            ["q_idx", "q_pid", "identity_name", "AP", "first_correct_rank", "num_relevant"]
+            [
+                "q_idx",
+                "q_pid",
+                "identity_name",
+                "AP",
+                "first_correct_rank",
+                "num_relevant",
+            ]
         ]
         per_query_df.to_csv(csv_dir / "per_query_ap.csv", index=False)
 
         # Per-identity aggregation
-        per_id_df = per_query_df.groupby(["q_pid", "identity_name"]).agg(
-            mean_AP=("AP", "mean"),
-            std_AP=("AP", "std"),
-            n_queries=("AP", "count"),
-            median_first_rank=("first_correct_rank", "median"),
-        ).reset_index().sort_values("mean_AP")
+        per_id_df = (
+            per_query_df.groupby(["q_pid", "identity_name"])
+            .agg(
+                mean_AP=("AP", "mean"),
+                std_AP=("AP", "std"),
+                n_queries=("AP", "count"),
+                median_first_rank=("first_correct_rank", "median"),
+            )
+            .reset_index()
+            .sort_values("mean_AP")
+        )
         per_id_df["std_AP"] = per_id_df["std_AP"].fillna(0.0)
         per_id_df.to_csv(csv_dir / "per_identity_ap.csv", index=False)
 
@@ -774,16 +939,20 @@ def main() -> None:
             order = results["indices"][q_idx]
             for k in range(min(K, len(order))):
                 g_idx = int(order[k])
-                top_k_rows.append({
-                    "query_idx": q_idx,
-                    "query_pid": int(q_pids_np[q_idx]),
-                    "query_identity": label_to_name.get(int(q_pids_np[q_idx]), str(q_pids_np[q_idx])),
-                    "rank": k + 1,
-                    "gallery_idx": g_idx,
-                    "gallery_pid": int(g_pids_np[g_idx]),
-                    "distance": float(distmat[q_idx, g_idx]),
-                    "is_correct": bool(q_pids_np[q_idx] == g_pids_np[g_idx]),
-                })
+                top_k_rows.append(
+                    {
+                        "query_idx": q_idx,
+                        "query_pid": int(q_pids_np[q_idx]),
+                        "query_identity": label_to_name.get(
+                            int(q_pids_np[q_idx]), str(q_pids_np[q_idx])
+                        ),
+                        "rank": k + 1,
+                        "gallery_idx": g_idx,
+                        "gallery_pid": int(g_pids_np[g_idx]),
+                        "distance": float(distmat[q_idx, g_idx]),
+                        "is_correct": bool(q_pids_np[q_idx] == g_pids_np[g_idx]),
+                    }
+                )
         pd.DataFrame(top_k_rows).to_csv(csv_dir / "top_k_retrievals.csv", index=False)
 
         logger.info(f"  CSVs written to: {csv_dir}")
@@ -793,9 +962,12 @@ def main() -> None:
         plot_cmc_curve(cmc, cfg.evaluation.ranks, plots_dir / "cmc_curve.png")
         plot_ap_histogram(
             np.array([p["AP"] for p in per_query_info]),
-            mAP, plots_dir / "per_query_ap_histogram.png",
+            mAP,
+            plots_dir / "per_query_ap_histogram.png",
         )
-        plot_distance_distributions(pos_d, neg_d, plots_dir / "distance_distributions.png")
+        plot_distance_distributions(
+            pos_d, neg_d, plots_dir / "distance_distributions.png"
+        )
 
         if save_csv:
             plot_per_identity_ap(per_id_df, plots_dir / "per_identity_ap.png")
@@ -804,7 +976,9 @@ def main() -> None:
             all_feats = torch.cat([q_feats, g_feats], dim=0).numpy()
             all_pids = np.concatenate([q_pids_np, g_pids_np])
             plot_pca_embeddings(
-                all_feats, all_pids, label_to_name,
+                all_feats,
+                all_pids,
+                label_to_name,
                 plots_dir / "embeddings_pca.png",
                 num_identities=cfg.reports.num_identities_for_viz,
                 seed=cfg.evaluation.seed,
@@ -817,8 +991,10 @@ def main() -> None:
                 K = int(cfg.reports.top_k_for_viz)
                 # Pick a mix of easy and hard queries for the viz
                 per_q_sorted = sorted(per_query_info, key=lambda d: d["AP"])
-                pick = (per_q_sorted[: n_examples // 2]
-                        + per_q_sorted[-(n_examples - n_examples // 2):])
+                pick = (
+                    per_q_sorted[: n_examples // 2]
+                    + per_q_sorted[-(n_examples - n_examples // 2) :]
+                )
 
                 q_paths, g_paths_list, ok_list = [], [], []
                 for entry in pick:
@@ -840,10 +1016,12 @@ def main() -> None:
                     ok_list.append(ok)
 
                 plot_retrieval_examples(
-                    q_paths, g_paths_list, ok_list,
+                    q_paths,
+                    g_paths_list,
+                    ok_list,
                     plots_dir / "retrieval_examples.png",
                 )
-            except Exception as exc:                            # pragma: no cover
+            except Exception as exc:  # pragma: no cover
                 logger.warning(f"Could not generate retrieval examples: {exc}")
 
         logger.info(f"  Plots written to: {plots_dir}")
@@ -868,9 +1046,13 @@ def main() -> None:
         n_query=len(query_subset),
         n_gallery=len(gallery_subset),
         n_valid=n_valid,
-        mAP=mAP, cmc=cmc, ranks=cfg.evaluation.ranks,
-        pos_d_mean=pos_mean, neg_d_mean=neg_mean,
-        hardest=hardest_df, easiest=easiest_df,
+        mAP=mAP,
+        cmc=cmc,
+        ranks=cfg.evaluation.ranks,
+        pos_d_mean=pos_mean,
+        neg_d_mean=neg_mean,
+        hardest=hardest_df,
+        easiest=easiest_df,
     )
     logger.info(f"  Summary report : {base_output / 'summary.txt'}")
 
