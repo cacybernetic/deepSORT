@@ -75,6 +75,7 @@ column_limit = 120
 where = ["src"]
 
 [project.scripts]
+scanrid = "deepsort.reid.entrypoints.scan:main"
 trainrid = "deepsort.reid.entrypoints.train:main"    # run the script of model training process.
 finetunerid = "deepsort.reid.entrypoints.finetuning:main"
 evalrid = "deepsort.reid.entrypoints.evaluate:main"  # run the script of model evaluation process and building results.

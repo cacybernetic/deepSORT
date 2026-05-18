@@ -25,11 +25,12 @@ A complete DeepSORT multi-object tracking pipeline implemented from scratch — 
   - [Python — Windows](#python--windows)
 - [Dataset format](#dataset-format)
 - [Usage](#usage)
-  - [1. Train the Re-ID model](#1-train-the-re-id-model)
-  - [2. Evaluate a checkpoint](#2-evaluate-a-checkpoint)
-  - [3. Fine-tune on a new dataset](#3-fine-tune-on-a-new-dataset)
-  - [4. Export to ONNX](#4-export-to-onnx)
-  - [5. Run the complete DeepSORT tracker](#5-run-the-complete-deepsort-tracker)
+  - [1. Audit your dataset](#1-audit-your-dataset)
+  - [2. Train the Re-ID model](#2-train-the-re-id-model)
+  - [3. Evaluate a checkpoint](#3-evaluate-a-checkpoint)
+  - [4. Fine-tune on a new dataset](#4-fine-tune-on-a-new-dataset)
+  - [5. Export to ONNX](#5-export-to-onnx)
+  - [6. Run the complete DeepSORT tracker](#6-run-the-complete-deepsort-tracker)
 - [Configuration files](#configuration-files)
 - [Documentation](#documentation)
 - [To contribute](#to-contribute)
@@ -49,6 +50,7 @@ The tracker itself follows the original DeepSORT algorithm: an 8-state Kalman fi
 ## Features
 
 - **Train from scratch** any OSNet variant on a folder-based Re-ID dataset.
+- **Automatic dataset validation** with persistent cache: corrupted images, files at the wrong location, text files renamed with image extensions, and other malformed inputs are detected and excluded before any training starts. The result is fingerprint-cached so subsequent runs reuse the validated file list at zero cost.
 - **Validation** during training with optional separate test directory (Market-1501-style protocols supported).
 - **Fine-tune** a pretrained model on a new dataset: keep the backbone, rebuild the classifier head, optionally freeze layers or apply discriminative learning rates per layer.
 - **Evaluate** with the full Market-1501 protocol: mAP, CMC at multiple ranks, distance distributions, per-query and per-identity AP, retrieval visualizations.
@@ -68,6 +70,7 @@ The tracker itself follows the original DeepSORT algorithm: an 8-state Kalman fi
 │   │   ├── models/
 │   │   │   └── osnet.py            # OSNet (5 variants, BNNeck, optional IBN)
 │   │   ├── dataset.py              # ReIDDataset + RandomIdentitySampler
+│   │   ├── data_scan.py            # Dataset validation + fingerprint cache
 │   │   ├── augmentations.py        # Train/eval transforms (Bag of Tricks)
 │   │   ├── lossfn.py               # CE label-smooth + triplet batch-hard + wrapper
 │   │   ├── optimizers.py           # Param groups, freezing, layer-wise LR
@@ -78,6 +81,7 @@ The tracker itself follows the original DeepSORT algorithm: an 8-state Kalman fi
 │   │       ├── train.py            # Training loop with validation
 │   │       ├── evaluate.py         # Full evaluation with CSV + plots + report
 │   │       ├── finetuning.py       # Prepare a fine-tunable checkpoint
+│   │       ├── scan.py             # Audit a dataset before training
 │   │       └── export.py           # Export to ONNX
 │   ├── tracker/                    # DeepSORT tracker (NumPy + SciPy, no PyTorch)
 │   │   ├── kalman_filter.py        # 8-state KF with size-aware noise
@@ -199,23 +203,61 @@ python scripts/reorganize_reid_dataset.py \
 
 `--mode link` creates symbolic links instead of copying files (no extra disk space). Use `--mode copy` if symlinks aren't supported on your filesystem.
 
+### Automatic validation and cache
+
+Every entry point that reads the dataset (`trainrid`, `evalrid`, `finetuneprep`) runs a validation pass before doing anything else. Each file is checked for a recognized image extension, a parseable header, supported PIL format, and reasonable dimensions. Anything that fails — corrupted images, truncated downloads, text files renamed with `.jpg`, files at the wrong location — is excluded with a clear diagnostic instead of crashing the training loop hours later.
+
+The validated file list is fingerprinted (SHA1 over relative paths and file sizes) and cached under `<root>/.reid_cache/scan_*.json`. The cache is rebuilt automatically when:
+
+- a file is added, removed, or replaced in the dataset, or
+- the scanner version is bumped (very rare; only when validation rules themselves change).
+
+Copying or moving the dataset does *not* invalidate the cache (file sizes don't change), so a one-time scan covers all downstream runs. To audit your dataset manually before a long training, see [Section 1](#1-audit-your-dataset) below.
+
 ---
 
 ## Usage
 
-After installation, five commands are available:
+After installation, six commands are available:
 
 | Command | Role |
 |---|---|
+| `scanrid` | Audit a dataset for corrupted/invalid files (optional pre-flight) |
 | `trainrid` | Train the Re-ID model |
 | `evalrid` | Evaluate a checkpoint and produce a full report |
-| `finetuneprep` | Prepare a checkpoint for fine-tuning on a new dataset |
+| `finetunerid` | Prepare a checkpoint for fine-tuning on a new dataset |
 | `exportw` | Export weights to ONNX |
 | `runds` | Run the complete DeepSORT tracker on webcam/video |
 
-Each command takes a single `--config` argument pointing to its YAML file.
+Each command takes a single `--config` argument pointing to its YAML file (`scanrid` also accepts `--root` directly).
 
-### 1. Train the Re-ID model
+### 1. Audit your dataset
+
+Optional but recommended before launching a long training. Validates every file under the dataset root, builds the cache, and produces a human-readable report so you know exactly which files were excluded and why:
+
+```bash
+# Standalone usage (no config needed):
+scanrid --root /path/to/dataset
+
+# Read the dataset root from a YAML config:
+scanrid --config configs/train.yaml
+
+# Strict mode: fully decode each image (slower but catches mid-file corruption):
+scanrid --root /path/to/dataset --paranoid
+
+# Force a rebuild of the cache (e.g. after a scanner-version bump):
+scanrid --root /path/to/dataset --force-rescan
+
+# Also drop identities with fewer than K samples (required for batch-hard triplet):
+scanrid --root /path/to/dataset --min-samples 4
+
+# CI/CD-friendly: exit with code 2 if any invalid file is found:
+scanrid --root /path/to/dataset --fail-on-invalid
+```
+
+Output is a printed summary plus a JSON cache file under `<root>/.reid_cache/`. The full list of excluded files (valid / invalid / skipped) is preserved in the cache for later inspection. Subsequent calls to `trainrid` and `evalrid` automatically reuse this cache — no double scan.
+
+### 2. Train the Re-ID model
 
 Edit `configs/train.yaml` to point to your dataset, then run:
 
@@ -236,7 +278,7 @@ The training loop supports:
 - **Resume from checkpoint** (auto by default), with priority `checkpoint > pretrained_weights > fresh`
 - **Validation source**: same root as training (val carved out) OR separate `test_root` for proper Re-ID protocol
 
-### 2. Evaluate a checkpoint
+### 3. Evaluate a checkpoint
 
 Edit `configs/eval.yaml` (dataset, checkpoint path, output dir), then run:
 
@@ -254,14 +296,14 @@ Two evaluation modes:
 - **Auto-split** (single `root` + `val_ratio`): for custom datasets without official query/gallery split
 - **Explicit** (separate `query_root` + `gallery_root`): for Market-1501-style protocols
 
-### 3. Fine-tune on a new dataset
+### 4. Fine-tune on a new dataset
 
 **Step 1** — prepare a compatible checkpoint:
 
 Edit `configs/finetune.yaml` with the source checkpoint and new target dataset, then run:
 
 ```bash
-finetuneprep --config configs/finetune.yaml
+finetunerid --config configs/finetune.yaml
 ```
 
 This rebuilds the model with the new number of identities, keeps the backbone (and optionally FC + BNNeck), and re-initializes the classifier head. Outputs a `.pth` file ready for training.
@@ -290,7 +332,7 @@ Then:
 trainrid --config configs/train.yaml
 ```
 
-### 4. Export to ONNX
+### 5. Export to ONNX
 
 Edit `configs/export.yaml`, then run:
 
@@ -300,7 +342,7 @@ exportw --config configs/export.yaml
 
 The exported `.onnx` file includes L2-normalization in the graph, supports dynamic batch axis, and is simplified with `onnxsim`. The output is verified numerically against the PyTorch model by default (max absolute diff reported in logs).
 
-### 5. Run the complete DeepSORT tracker
+### 6. Run the complete DeepSORT tracker
 
 You need two ONNX files:
 - A **detector** (YOLOv8 ONNX): export one yourself with Ultralytics, e.g.:
@@ -328,11 +370,28 @@ All behavior is controlled through YAML files in `configs/`. Key fields summary:
 
 | File | Key fields |
 |---|---|
-| `train.yaml` | `model.name`, `data.root`, `data.test_root`, `optimizer.lr`, `scheduler.milestones`, `training.batch_size`, `training.freeze_feature_layers` |
-| `eval.yaml` | `checkpoint`, `data.root` or `data.query_root`+`data.gallery_root`, `evaluation.metric`, `reports.*` |
+| `train.yaml` | `model.name`, `data.root`, `data.test_root`, `data.scan.*`, `optimizer.lr`, `scheduler.milestones`, `training.batch_size`, `training.freeze_feature_layers` |
+| `eval.yaml` | `checkpoint`, `data.root` or `data.query_root`+`data.gallery_root`, `data.scan.*`, `evaluation.metric`, `reports.*` |
 | `finetune.yaml` | `source_checkpoint`, `target_dataset.root`, `reset.classifier`, `output_path` |
 | `export.yaml` | `checkpoint`, `output_path`, `export.dynamic_batch`, `export.simplify`, `export.verify` |
 | `infer.yaml` | `source`, `reid.model_path`, `detector.model_path`, `tracker.*` |
+
+### Dataset scanning options
+
+The `train.yaml` and `eval.yaml` files accept an optional `data.scan` block to control dataset validation and caching:
+
+```yaml
+data:
+  root: ./dataset/train
+  scan:
+    cache_dir: null          # null = <root>/.reid_cache/ ; or a global path
+    paranoid: false          # full pixel decode (slower but bulletproof)
+    workers: 8               # parallel validation threads
+    force_rescan: false      # set true once to rebuild a stale cache
+    use_cache: true
+```
+
+Defaults are sensible for most cases; the block can be omitted entirely. Set `paranoid: true` for a one-time deep audit of a new dataset, then leave it `false` afterwards.
 
 ---
 
