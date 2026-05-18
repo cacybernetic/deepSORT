@@ -225,7 +225,7 @@ After installation, six commands are available:
 | `scanrid` | Audit a dataset for corrupted/invalid files (optional pre-flight) |
 | `trainrid` | Train the Re-ID model |
 | `evalrid` | Evaluate a checkpoint and produce a full report |
-| `finetuneprep` | Prepare a checkpoint for fine-tuning on a new dataset |
+| `finetunerid` | Prepare a checkpoint for fine-tuning on a new dataset |
 | `exportw` | Export weights to ONNX |
 | `runds` | Run the complete DeepSORT tracker on webcam/video |
 
@@ -303,7 +303,7 @@ Two evaluation modes:
 Edit `configs/finetune.yaml` with the source checkpoint and new target dataset, then run:
 
 ```bash
-finetuneprep --config configs/finetune.yaml
+finetunerid --config configs/finetune.yaml
 ```
 
 This rebuilds the model with the new number of identities, keeps the backbone (and optionally FC + BNNeck), and re-initializes the classifier head. Outputs a `.pth` file ready for training.
