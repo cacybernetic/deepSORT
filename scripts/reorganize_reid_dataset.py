@@ -11,13 +11,13 @@ Usage:
         --dst /path/to/dukemtmc_reid_train \\
         --mode link
 """
+
 import argparse
 import re
 import shutil
 import sys
 from collections import defaultdict
 from pathlib import Path
-
 
 FILENAME_RE = re.compile(r"^(-?\d+)_c\d+.*\.(jpg|jpeg|png|bmp)$", re.IGNORECASE)
 
@@ -70,19 +70,33 @@ def reorganize(src: Path, dst: Path, mode: str) -> None:
     print(f"Reorganized : {n_imgs} images into {len(counts)} identities")
     print(f"Mode        : {mode}")
     print(f"Skipped     : {skipped_bad_name} bad-name, {skipped_distractor} distractor")
-    print(f"Samples/id  : min={sizes[0]}, median={sizes[len(sizes)//2]}, max={sizes[-1]}, "
-          f"mean={n_imgs / len(counts):.1f}")
+    print(
+        f"Samples/id  : min={sizes[0]}, median={sizes[len(sizes) // 2]}, max={sizes[-1]}, "
+        f"mean={n_imgs / len(counts):.1f}"
+    )
     print(f"Output      : {dst.resolve()}")
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--src", required=True, type=Path,
-                   help="Source directory with flat layout (e.g. bounding_box_train)")
-    p.add_argument("--dst", required=True, type=Path,
-                   help="Destination directory; will be created (e.g. dukemtmc_reid_train)")
-    p.add_argument("--mode", choices=("link", "copy", "move"), default="link",
-                   help="link (default, symlinks, no disk cost), copy, or move")
+    p.add_argument(
+        "--src",
+        required=True,
+        type=Path,
+        help="Source directory with flat layout (e.g. bounding_box_train)",
+    )
+    p.add_argument(
+        "--dst",
+        required=True,
+        type=Path,
+        help="Destination directory; will be created (e.g. dukemtmc_reid_train)",
+    )
+    p.add_argument(
+        "--mode",
+        choices=("link", "copy", "move"),
+        default="link",
+        help="link (default, symlinks, no disk cost), copy, or move",
+    )
     args = p.parse_args()
     reorganize(args.src, args.dst, args.mode)
 
