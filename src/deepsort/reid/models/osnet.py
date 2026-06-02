@@ -24,11 +24,15 @@ Expected input:
 """
 from __future__ import annotations
 
-from typing import List, Optional, Tuple, Type, Union
+import os
+import warnings
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Type, Union
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from loguru import logger
 
 
 __all__ = [
@@ -39,7 +43,120 @@ __all__ = [
     "osnet_x0_5",
     "osnet_x0_25",
     "osnet_ibn_x1_0",
+    "load_imagenet_pretrained",
+    "PRETRAINED_IMAGENET_IDS",
 ]
+
+
+# =============================================================================
+# ImageNet-pretrained weights (official torchreid model zoo, Zhou et al.)
+# =============================================================================
+# Google Drive file IDs for the ImageNet-pretrained OSNet backbones. These are
+# the SAME weights used by `deep-person-reid` (torchreid). Loading them gives a
+# strong starting point: convergence in far fewer epochs and higher final mAP
+# than training from scratch — which matters a lot on CPU-only machines.
+#
+# Our OSNet here is a faithful re-implementation of the torchreid architecture
+# (same module names: conv1..conv5, OSBlock.conv2a..2d/gate, fc), so the
+# backbone tensors load by name + shape. The BNNeck and classifier are specific
+# to our Re-ID head and are (correctly) left freshly initialized.
+PRETRAINED_IMAGENET_IDS: Dict[str, str] = {
+    "osnet_x1_0": "1LaG1EJpHrxdAxKnSCJ_i0u-nbxSAeiFY",
+    "osnet_x0_75": "1uwA9fElHOk3ZogwbeY5GkLI6QPTX70Hq",
+    "osnet_x0_5": "16DGLbZukvVYgINws8u8deSaOqjybZ83i",
+    "osnet_x0_25": "1rb8UN5ZzPKRc_xvtHlyDh-cSz88YX9hs",
+    "osnet_ibn_x1_0": "1sr90V6irlYYDd4_4ISU2iruoRG8J__6l",
+}
+
+
+def _default_cache_dir() -> Path:
+    """Where downloaded ImageNet checkpoints live (mirrors torchreid/torch.hub)."""
+    torch_home = os.getenv("TORCH_HOME", os.path.join("~", ".cache", "torch"))
+    cache = Path(os.path.expanduser(torch_home)) / "checkpoints"
+    cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def _download_imagenet_checkpoint(key: str, cache_dir: Optional[str] = None) -> Path:
+    """Download (once) the ImageNet checkpoint for ``key`` and return its path.
+
+    Uses ``gdown`` because the official weights are hosted on Google Drive
+    (large-file confirmation tokens make a plain HTTP GET unreliable).
+    """
+    if key not in PRETRAINED_IMAGENET_IDS:
+        raise KeyError(
+            f"No ImageNet weights known for '{key}'. "
+            f"Available: {sorted(PRETRAINED_IMAGENET_IDS)}"
+        )
+    cache = Path(cache_dir) if cache_dir else _default_cache_dir()
+    cache.mkdir(parents=True, exist_ok=True)
+    dst = cache / f"{key}_imagenet.pth"
+    if dst.is_file() and dst.stat().st_size > 0:
+        return dst
+
+    try:
+        import gdown  # local import: only needed when actually downloading
+    except ImportError as exc:  # pragma: no cover
+        raise ImportError(
+            "Downloading ImageNet-pretrained OSNet weights requires `gdown`. "
+            "Install it (`uv add gdown` or `pip install gdown`), or set "
+            "model.pretrained_imagenet=false to train from scratch."
+        ) from exc
+
+    url = f"https://drive.google.com/uc?id={PRETRAINED_IMAGENET_IDS[key]}"
+    gdown.download(url, str(dst), quiet=False)
+    if not (dst.is_file() and dst.stat().st_size > 0):  # pragma: no cover
+        raise RuntimeError(
+            f"Download of ImageNet weights for '{key}' failed (empty file). "
+            f"Check connectivity, or download manually to {dst}."
+        )
+    return dst
+
+
+def load_imagenet_pretrained(
+    model: "OSNet",
+    key: str,
+    cache_dir: Optional[str] = None,
+    verbose: bool = True,
+) -> Tuple[int, int]:
+    """Load ImageNet-pretrained backbone weights into ``model`` in place.
+
+    Only tensors whose name AND shape match the model are copied (the BNNeck
+    and the Re-ID classifier never match and stay freshly initialized). This
+    mirrors torchreid's ``init_pretrained_weights`` behaviour and is safe to
+    call on any width/feature_dim/num_classes combination.
+
+    Returns ``(num_loaded, num_skipped)``.
+    """
+    path = _download_imagenet_checkpoint(key, cache_dir=cache_dir)
+    checkpoint = torch.load(str(path), map_location="cpu", weights_only=False)
+    state = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
+
+    model_sd = model.state_dict()
+    matched: Dict[str, torch.Tensor] = {}
+    skipped: List[str] = []
+    for k, v in state.items():
+        name = k[7:] if k.startswith("module.") else k  # strip DDP prefix
+        if name in model_sd and model_sd[name].shape == v.shape:
+            matched[name] = v
+        else:
+            skipped.append(name)
+
+    if not matched:
+        warnings.warn(
+            f"No ImageNet tensor matched the model for '{key}'. The architecture "
+            f"may have diverged from the torchreid reference; training will "
+            f"effectively start from scratch."
+        )
+    model_sd.update(matched)
+    model.load_state_dict(model_sd)
+
+    if verbose:
+        logger.info(
+            f"ImageNet init '{key}': loaded {len(matched)} tensor(s), "
+            f"skipped {len(skipped)} (BNNeck + classifier are re-initialized)."
+        )
+    return len(matched), len(skipped)
 
 
 # =============================================================================
@@ -442,6 +559,18 @@ def _build(channels: Tuple[int, int, int, int], **kwargs) -> OSNet:
     )
 
 
+def _maybe_load_imagenet(
+    model: OSNet,
+    key: str,
+    pretrained: bool,
+    pretrained_cache: Optional[str],
+) -> OSNet:
+    """Optionally initialize ``model`` from ImageNet weights, then return it."""
+    if pretrained:
+        load_imagenet_pretrained(model, key, cache_dir=pretrained_cache)
+    return model
+
+
 # def osnet_x1_0(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
 #     """Full-size OSNet (~2.2M params). Reference model."""
 #     return _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, **kwargs)
@@ -467,33 +596,72 @@ def _build(channels: Tuple[int, int, int, int], **kwargs) -> OSNet:
 #     return _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, use_ibn=True, **kwargs)
 
 
-def osnet_x1_0(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+# Each factory accepts ``pretrained`` (load ImageNet backbone weights) and an
+# optional ``pretrained_cache`` directory. ``pretrained`` is applied AFTER the
+# random init, so only matching backbone tensors are overwritten.
+
+def osnet_x1_0(
+    num_classes: int = 1000,
+    loss: str = "softmax_triplet",
+    pretrained: bool = False,
+    pretrained_cache: Optional[str] = None,
+    **kwargs,
+) -> OSNet:
     """Full-size OSNet (~2.2M params). Reference model."""
-    return _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, **kwargs)
+    model = _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, **kwargs)
+    return _maybe_load_imagenet(model, "osnet_x1_0", pretrained, pretrained_cache)
 
 
-def osnet_x0_75(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+def osnet_x0_75(
+    num_classes: int = 1000,
+    loss: str = "softmax_triplet",
+    pretrained: bool = False,
+    pretrained_cache: Optional[str] = None,
+    **kwargs,
+) -> OSNet:
     """0.75x width."""
     kwargs.setdefault("feature_dim", 384)
-    return _build((48, 192, 288, 384), num_classes=num_classes, loss=loss, **kwargs)
+    model = _build((48, 192, 288, 384), num_classes=num_classes, loss=loss, **kwargs)
+    return _maybe_load_imagenet(model, "osnet_x0_75", pretrained, pretrained_cache)
 
 
-def osnet_x0_5(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+def osnet_x0_5(
+    num_classes: int = 1000,
+    loss: str = "softmax_triplet",
+    pretrained: bool = False,
+    pretrained_cache: Optional[str] = None,
+    **kwargs,
+) -> OSNet:
     """0.5x width — good speed/accuracy trade-off for DeepSORT."""
     kwargs.setdefault("feature_dim", 256)
-    return _build((32, 128, 192, 256), num_classes=num_classes, loss=loss, **kwargs)
+    model = _build((32, 128, 192, 256), num_classes=num_classes, loss=loss, **kwargs)
+    return _maybe_load_imagenet(model, "osnet_x0_5", pretrained, pretrained_cache)
 
 
-def osnet_x0_25(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+def osnet_x0_25(
+    num_classes: int = 1000,
+    loss: str = "softmax_triplet",
+    pretrained: bool = False,
+    pretrained_cache: Optional[str] = None,
+    **kwargs,
+) -> OSNet:
     """0.25x width — smallest, suitable for edge devices."""
     kwargs.setdefault("feature_dim", 128)
-    return _build((16, 64, 96, 128), num_classes=num_classes, loss=loss, **kwargs)
+    model = _build((16, 64, 96, 128), num_classes=num_classes, loss=loss, **kwargs)
+    return _maybe_load_imagenet(model, "osnet_x0_25", pretrained, pretrained_cache)
 
 
-def osnet_ibn_x1_0(num_classes: int = 1000, loss: str = "softmax_triplet", **kwargs) -> OSNet:
+def osnet_ibn_x1_0(
+    num_classes: int = 1000,
+    loss: str = "softmax_triplet",
+    pretrained: bool = False,
+    pretrained_cache: Optional[str] = None,
+    **kwargs,
+) -> OSNet:
     """OSNet with IBN for cross-domain Re-ID."""
     kwargs["use_ibn"] = True   # hardcoded: the function name implies IBN
-    return _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, **kwargs)
+    model = _build((64, 256, 384, 512), num_classes=num_classes, loss=loss, **kwargs)
+    return _maybe_load_imagenet(model, "osnet_ibn_x1_0", pretrained, pretrained_cache)
 
 # =============================================================================
 # Smoke test

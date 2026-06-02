@@ -53,8 +53,19 @@ model:
   feature_dim: 128
   loss: softmax_triplet     # must stay softmax_triplet for our ReIDLoss wrapper
   use_ibn: false
-  # pretrained_weights: ./runs/finetune_custom/pretrained_for_finetune.pth  # path to .pt with weights to load (ignored if a checkpoint exists)
-  pretrained_weights: null  # path to .pt with weights to load (ignored if a checkpoint exists)
+
+  # ImageNet pretrained backbone (official torchreid OSNet weights, auto-download).
+  #   true  -> strong init, converges in far fewer epochs, higher mAP (recommended,
+  #            especially on CPU). Only the backbone is loaded; BNNeck + classifier
+  #            are trained fresh. Requires internet on first run (cached afterwards).
+  #   false -> train the whole network from scratch.
+  pretrained_imagenet: true
+  pretrained_cache: null    # null = ~/.cache/torch/checkpoints ; or a custom dir
+
+  # pretrained_weights: explicit .pth to load (e.g. a previous Re-ID checkpoint).
+  # Takes precedence over pretrained_imagenet when set. Ignored if a training
+  # checkpoint exists in output_dir (auto-resume).
+  pretrained_weights: null
 
 # ----------------------------------------------------------------------------
 # Loss (CE label-smooth + Triplet batch-hard)
@@ -150,7 +161,7 @@ validation:
 # Checkpoint (lives under output_dir/checkpoints/)
 # ----------------------------------------------------------------------------
 checkpoint:
-  dir: ./runs/reid_osnet_x0_5/checkpoints
+  dir: ./runs/reid_osnet_x0_25/checkpoints
   max_checkpoints: 5            # keep the 5 most recent epoch_*.pth
   best_filename: best.pth       # name of the best-model file
   save_every_n_epochs: 1        # save every epoch (or every N to save disk I/O)

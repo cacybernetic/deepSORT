@@ -73,11 +73,17 @@ def build_model(cfg, num_classes: int) -> torch.nn.Module:
         available = [n for n in dir(osnet_module) if n.startswith("osnet_")]
         raise ValueError(f"Unknown model '{name}'. Available: {available}")
     builder = getattr(osnet_module, name)
+    # ImageNet pretrained init is skipped automatically when resuming from a
+    # checkpoint or loading explicit pretrained_weights (those overwrite the
+    # backbone anyway); see maybe_resume(). Here we only honor the config flag.
+    pretrained_imagenet = getattr(cfg.model, "pretrained_imagenet", False)
     return builder(
         num_classes=num_classes,
         feature_dim=getattr(cfg.model, "feature_dim", 512),
         loss=getattr(cfg.model, "loss", "softmax_triplet"),
         use_ibn=getattr(cfg.model, "use_ibn", False),
+        pretrained=pretrained_imagenet,
+        pretrained_cache=getattr(cfg.model, "pretrained_cache", None),
     )
 
 
