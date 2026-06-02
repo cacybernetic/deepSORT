@@ -194,16 +194,25 @@ def compute_detailed_metrics(
     q_pids: np.ndarray,
     g_pids: np.ndarray,
     max_rank: int = 50,
+    q_camids: Optional[np.ndarray] = None,
+    g_camids: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """Compute CMC + mAP and return per-query diagnostics.
+
+    When both ``q_camids`` and ``g_camids`` are provided, the Market-1501
+    cross-camera junk filter is applied: for each query, gallery items that
+    share BOTH the query's identity AND its camera are removed before ranking
+    (they are trivially-easy same-camera near-duplicates). This is what makes
+    the reported mAP reflect true cross-camera re-identification.
 
     Returns a dict containing:
         - cmc                : (max_rank,) cumulative matching curve
         - mAP                : scalar
         - per_query          : list of dicts, one per VALID query
         - per_query_indices  : list of query indices that were valid
-        - indices            : (Q, G) ranking by ascending distance
-        - matches            : (Q, G) 0/1 array marking correct matches in the ranking
+        - indices            : (Q, G) ranking by ascending distance (unfiltered)
+        - matches            : (Q, G) 0/1 array marking correct matches in the
+                               unfiltered ranking (used for visualization)
         - num_valid_queries  : int
 
     The per-query dict carries:
@@ -214,9 +223,15 @@ def compute_detailed_metrics(
     num_q, num_g = distmat.shape
     max_rank = min(max_rank, num_g)
 
+    use_cam = q_camids is not None and g_camids is not None
+    if use_cam:
+        q_camids = np.asarray(q_camids, dtype=np.int64)
+        g_camids = np.asarray(g_camids, dtype=np.int64)
+
     # Step 1: rank gallery for each query by ascending distance
     indices = np.argsort(distmat, axis=1)
-    # Step 2: mark correct matches along that ranking (per-query, per-rank)
+    # Step 2: mark correct matches along that ranking (per-query, per-rank).
+    # This unfiltered ``matches`` is kept for the retrieval visualization.
     matches = (g_pids[indices] == q_pids[:, None]).astype(np.int32)
 
     all_cmc: List[np.ndarray] = []
@@ -225,7 +240,16 @@ def compute_detailed_metrics(
     valid_query_indices: List[int] = []
 
     for q_idx in range(num_q):
-        ranked_matches = matches[q_idx]
+        order = indices[q_idx]
+        if use_cam:
+            # Drop same-identity AND same-camera gallery items for this query.
+            remove = (g_pids[order] == q_pids[q_idx]) & (
+                g_camids[order] == q_camids[q_idx]
+            )
+            keep = ~remove
+            ranked_matches = matches[q_idx][keep]
+        else:
+            ranked_matches = matches[q_idx]
         num_rel = int(ranked_matches.sum())
         if num_rel == 0:
             # No correct match in the gallery — skip (this happens if
@@ -807,14 +831,14 @@ def main() -> None:
         "Why: the Re-ID model maps each image to a fixed-size embedding "
         "vector. Similar people → similar embeddings."
     )
-    q_feats, q_pids = extract_features(
+    q_feats, q_pids, q_camids = extract_features(
         model,
         query_loader,
         device=device,
         use_tta=cfg.evaluation.use_tta,
         desc="Query features",
     )
-    g_feats, g_pids = extract_features(
+    g_feats, g_pids, g_camids = extract_features(
         model,
         gallery_loader,
         device=device,
@@ -836,6 +860,22 @@ def main() -> None:
     distmat = distmat_t.cpu().numpy()
     q_pids_np = q_pids.numpy()
     g_pids_np = g_pids.numpy()
+    q_camids_np = q_camids.numpy()
+    g_camids_np = g_camids.numpy()
+    # Apply the cross-camera junk filter only when real camera ids are present
+    # (canonical filenames). Otherwise fall back to the no-camera protocol.
+    use_cam = bool((q_camids_np >= 0).any() and (g_camids_np >= 0).any())
+    if use_cam:
+        logger.info(
+            "Camera ids detected → applying Market-1501 cross-camera junk "
+            "filter (same-id + same-camera gallery items removed per query)."
+        )
+    else:
+        logger.warning(
+            "No camera ids found in filenames → evaluating WITHOUT cross-camera "
+            "filtering (metrics will be optimistic). Use the reorganized "
+            "dataset with canonical _c<cam>_ filenames for a faithful protocol."
+        )
     logger.info(f"Distance matrix : {distmat.shape}  (smaller = more similar)")
 
     # -------- Metrics --------
@@ -852,6 +892,8 @@ def main() -> None:
         q_pids_np,
         g_pids_np,
         max_rank=cfg.evaluation.max_rank,
+        q_camids=q_camids_np if use_cam else None,
+        g_camids=g_camids_np if use_cam else None,
     )
     mAP = results["mAP"]
     cmc = results["cmc"]

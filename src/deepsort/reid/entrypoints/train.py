@@ -122,6 +122,7 @@ def build_dataloaders(cfg) -> Tuple[DataLoader, DataLoader, DataLoader, Any, Any
         transform_eval=eval_tf,
         min_samples_per_id_train=getattr(cfg.data, "min_samples_per_id_train", 2),
         min_samples_per_id_val=getattr(cfg.data, "min_samples_per_id_val", None),
+        max_samples_per_id_train=getattr(cfg.data, "max_samples_per_id_train", None),
         seed=cfg.seed,
         test_root=test_root,
         **scan_kwargs,
@@ -302,25 +303,31 @@ def run_validation(
     disappear once validation completes — keeps the terminal clean.
     """
     desc_prefix = f"Val (ep {epoch + 1})" if epoch is not None else "Val"
-    q_feats, q_pids = extract_features(
+    q_feats, q_pids, q_camids = extract_features(
         model,
         query_loader,
         device=device,
         use_tta=use_tta,
         desc=f"{desc_prefix} - query",
     )
-    g_feats, g_pids = extract_features(
+    g_feats, g_pids, g_camids = extract_features(
         model,
         gallery_loader,
         device=device,
         use_tta=use_tta,
         desc=f"{desc_prefix} - gallery",
     )
+    # Pass camera ids only when they are genuinely available (canonical
+    # filenames). With camids = -1 everywhere the junk filter is a no-op,
+    # so we simply skip it to keep the math identical to the no-camera case.
+    use_cam = bool((q_camids >= 0).any() and (g_camids >= 0).any())
     return evaluate_features(
         query_features=q_feats,
         query_pids=q_pids,
         gallery_features=g_feats,
         gallery_pids=g_pids,
+        query_camids=q_camids if use_cam else None,
+        gallery_camids=g_camids if use_cam else None,
         metric=metric,
         ranks=tuple(ranks),
     )
@@ -548,6 +555,19 @@ def main() -> None:
     else:
         device = torch.device(cfg.device)
     logger.info(f"Device: {device}")
+
+    # ----- CPU thread tuning -----
+    # On a CPU-only box the intra-op thread count strongly affects throughput.
+    # Hyper-threading often hurts compute-bound conv workloads, so the optimum
+    # is usually the number of PHYSICAL cores, not logical ones. Configurable
+    # via `training.num_threads`; default leaves PyTorch's choice untouched.
+    num_threads = getattr(cfg.training, "num_threads", None)
+    if num_threads:
+        torch.set_num_threads(int(num_threads))
+        logger.info(
+            f"torch.set_num_threads({num_threads}) "
+            f"(physical-core count is usually optimal on CPU)"
+        )
 
     # ----- Data -----
     logger.info("Building datasets and dataloaders ...")

@@ -5,14 +5,14 @@
 # ============================================================================
 
 # Path to the source pretrained checkpoint (e.g., trained on Market-1501)
-source_checkpoint: ./runs/reid_market1501/checkpoints/best.pth
+source_checkpoint: ./runs/reid_osnet_x1_0/checkpoints/best.pth
 
 # Where to write the prepared weights
 output_path: ./runs/finetune_custom/pretrained_for_finetune.pth
 
 # Target dataset — used to determine the new number of identities
 target_dataset:
-  root: ./dataset/custom            # null to skip auto-detection
+  root: /home/mokira3d48/datasets/dukemtmc_reid/train/            # null to skip auto-detection
   min_samples_per_id: 2             # only count IDs with >= N samples
 
 # Manual override (used if target_dataset.root is null OR you want to force a value)

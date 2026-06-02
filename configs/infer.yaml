@@ -1,5 +1,5 @@
 # Video source: integer for webcam (0, 1, ...) or path to video file
-source: 0
+source: ./video.mkv
 
 # Re-ID feature extractor (ONNX exported from our OSNet)
 reid:
@@ -10,7 +10,7 @@ reid:
 
 # Object detector (YOLOv8 ONNX from Ultralytics)
 detector:
-  model_path: ./models/yolov8n.onnx
+  model_path: ./weights/yolov8n.onnx
   input_size: 640
   conf_threshold: 0.4
   iou_threshold: 0.5
@@ -37,7 +37,7 @@ tracker:
 # Output
 output:
   display: true                       # show OpenCV window
-  save_video: null                    # null or "path/to/out.mp4"
+  save_video: ./runs/render.mp4       # null or "path/to/out.mp4"
   show_fps: true
   show_class: false
   show_confidence: false

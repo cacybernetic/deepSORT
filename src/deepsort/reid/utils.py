@@ -509,6 +509,7 @@ def make_train_val_split(
     transform_eval: Optional[Callable] = None,
     min_samples_per_id_train: int = 2,
     min_samples_per_id_val: Optional[int] = None,
+    max_samples_per_id_train: Optional[int] = None,
     seed: int = 42,
     test_root: Optional[PathLike] = None,
     # --- Scan options (forwarded to ReIDDataset / scan_reid_directory) ---
@@ -608,6 +609,7 @@ def make_train_val_split(
             root=root,
             transform=transform_train,
             min_samples_per_id=min_samples_per_id_train,
+            max_samples_per_id=max_samples_per_id_train,
             force_rescan=force_rescan,
             # verbose_scan=verbose_scan,
             **{k: v for k, v in dataset_scan_kw.items() if k != "force_rescan"},
@@ -644,6 +646,7 @@ def make_train_val_split(
             transform=transform_eval,
             identities_subset=val_ids,
             min_samples_per_id=min_samples_per_id_val,
+            return_camid=True,  # camera ids needed for cross-camera CMC/mAP
             **dataset_scan_kw,
         )
         query_subset, gallery_subset = split_query_gallery(
@@ -685,6 +688,7 @@ def make_train_val_split(
         transform=transform_train,
         identities_subset=train_ids,
         min_samples_per_id=min_samples_per_id_train,
+        max_samples_per_id=max_samples_per_id_train,
         **dataset_scan_kw,
     )
     val_set = ReIDDataset(
@@ -692,6 +696,7 @@ def make_train_val_split(
         transform=transform_eval,
         identities_subset=val_ids,
         min_samples_per_id=min_samples_per_id_val,
+        return_camid=True,  # camera ids needed for cross-camera CMC/mAP
         **dataset_scan_kw,
     )
     query_subset, gallery_subset = split_query_gallery(
@@ -785,6 +790,7 @@ def build_query_gallery_from_paths(
         transform=transform,
         min_samples_per_id=min_samples_per_id,
         id_to_label_map=id_to_label_map,
+        return_camid=True,  # camera ids needed for cross-camera CMC/mAP
         **dataset_scan_kw,
     )
     gallery_ds = ReIDDataset(
@@ -792,6 +798,7 @@ def build_query_gallery_from_paths(
         transform=transform,
         min_samples_per_id=min_samples_per_id,
         id_to_label_map=id_to_label_map,
+        return_camid=True,  # camera ids needed for cross-camera CMC/mAP
         **dataset_scan_kw,
     )
 

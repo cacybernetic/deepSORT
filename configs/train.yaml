@@ -3,20 +3,21 @@
 # ============================================================================
 
 # Output directory: contains checkpoints/, plots/, logs/, history.json
-output_dir: ./runs/reid_osnet_x0_5
+output_dir: ./runs/reid_osnet_x0_25
 
 # Reproducibility
 seed: 42
-deterministic: false # true = bit-exact reproducibility, ~10-20% slower
+deterministic: false        # true = bit-exact reproducibility, ~10-20% slower
 
 # Device
-device: auto # auto | cuda | cpu
+device: auto                # auto | cuda | cpu
+
 
 # ----------------------------------------------------------------------------
 # Data
 # ----------------------------------------------------------------------------
 data:
-  root: ./dataset/train # training data; in single-root mode also used for val
+  root: /home/mokira3d48/datasets/reid_dataset_merge_cam/train   # folder with id_xxxx/ sub-directories
 
   # Optional: separate validation source (Re-ID train/test split protocol).
   # When set:
@@ -24,76 +25,77 @@ data:
   #   - validation uses `val_ratio` fraction of `test_root` identities
   #   - the rest of `test_root` is reserved for final evaluation via evalrid
   # When null (default): val is carved from `root` using `val_ratio`.
-  test_root: null # e.g. ./dataset/test
+  test_root: /home/mokira3d48/datasets/reid_dataset_merge_cam/test   # e.g. ./dataset/test
 
-  val_ratio: 0.2 # fraction of (root or test_root) used for val
-  num_query_per_id: 1 # query images per validation identity (gallery = rest)
+  val_ratio: 0.2            # fraction of (root or test_root) used for val
+  num_query_per_id: 1       # query images per validation identity (gallery = rest)
   height: 256
   width: 128
-  num_workers: 0
-  pin_memory: true
-  min_samples_per_id_train: 2
-  min_samples_per_id_val: 2 # null = num_query_per_id + 1
-  min_samples_per_id: 4 # important: must be >= K for batch-hard triplet
+  num_workers: 2          # CPU has 2 physical cores; more workers oversubscribe + eat RAM
+  pin_memory: false       # no CUDA -> pinned memory gives nothing on CPU
+  min_samples_per_id_train: 4  # must be >= num_instances (K) so PK sampling has full groups
+  max_samples_per_id_train: 20  # cap redundant frames per id (CPU speed); null = no cap
+  min_samples_per_id_val: 2  # null = num_query_per_id + 1
 
-  # --- Dataset scanning options ---
+    # --- Dataset scanning options ---
   scan:
-    cache_dir: null # null = <root>/.reid_cache/ ; or set a global path
-    paranoid: false # full pixel decode (slower but bulletproof)
-    workers: 8 # parallel validation threads
-    force_rescan: false # set true once to rebuild a stale cache
+    cache_dir: null           # null = <root>/.reid_cache/ ; or set a global path
+    paranoid: false           # full pixel decode (slower but bulletproof)
+    workers: 8                # parallel validation threads
+    force_rescan: false       # set true once to rebuild a stale cache
     use_cache: true
 
 # ----------------------------------------------------------------------------
 # Model
 # ----------------------------------------------------------------------------
 model:
-  name: osnet_x0_5 # osnet_x1_0 | osnet_x0_75 | osnet_x0_5 | osnet_x0_25 | osnet_ibn_x1_0
-  feature_dim: 256
-  loss: softmax_triplet # must stay softmax_triplet for our ReIDLoss wrapper
+  name: osnet_x0_25          # osnet_x1_0 | osnet_x0_75 | osnet_x0_5 | osnet_x0_25 | osnet_ibn_x1_0
+  feature_dim: 128
+  loss: softmax_triplet     # must stay softmax_triplet for our ReIDLoss wrapper
   use_ibn: false
-  pretrained_weights: null # path to .pt with weights to load (ignored if a checkpoint exists)
+  # pretrained_weights: ./runs/finetune_custom/pretrained_for_finetune.pth  # path to .pt with weights to load (ignored if a checkpoint exists)
+  pretrained_weights: null  # path to .pt with weights to load (ignored if a checkpoint exists)
 
 # ----------------------------------------------------------------------------
 # Loss (CE label-smooth + Triplet batch-hard)
 # ----------------------------------------------------------------------------
 loss:
   margin: 0.3
-  epsilon: 0.1 # label smoothing factor
+  epsilon: 0.1              # label smoothing factor
   ce_weight: 1.0
   triplet_weight: 1.0
   use_label_smooth: true
-  triplet_distance: euclidean # euclidean | cosine
+  triplet_distance: euclidean  # euclidean | cosine
   soft_margin: false
 
 # ----------------------------------------------------------------------------
 # Optimizer
 # ----------------------------------------------------------------------------
 optimizer:
-  name: adam # adam | adamw | sgd
+  name: adam                # adam | adamw | sgd
   lr: 3.5e-4
   weight_decay: 5.0e-4
-  momentum: 0.9 # SGD only
+  momentum: 0.9             # SGD only
   no_decay_on_norm_and_bias: true
 
   # OPTIONAL: per-layer learning rate multipliers
   # Use glob patterns on parameter names. First match wins.
   # Effective LR = lr * multiplier.
   # Standard fine-tuning recipe: tiny LR on backbone, full LR on head.
-  layer_lr_multipliers:
-    conv1.*: 0.1 # stem: 10% of base LR
-    conv2.*: 0.1 # stage 1
-    conv3.*: 0.1 # stage 2
-    conv4.*: 0.1 # stage 3
-    conv5.*: 0.1 # final pointwise
-    fc.*: 1.0 # projection: full LR
-    bnneck.*: 1.0 # BNNeck: full LR
-    classifier.*: 1.0 # head: full LR (it's fresh, needs to learn fast)
+  # layer_lr_multipliers:
+  #   conv1.*: 0.1            # stem: 10% of base LR
+  #   conv2.*: 0.1            # stage 1
+  #   conv3.*: 0.1            # stage 2
+  #   conv4.*: 0.1            # stage 3
+  #   conv5.*: 0.1            # final pointwise
+  #   fc.*: 1.0               # projection: full LR
+  #   bnneck.*: 1.0           # BNNeck: full LR
+  #   classifier.*: 1.0       # head: full LR (it's fresh, needs to learn fast)
 
   # OPTIONAL: explicit freezing patterns (hard freeze, no gradients)
   # Equivalent of setting requires_grad=False.
   # Use this OR `training.freeze_feature_layers`, not both.
-  frozen_patterns: [] # e.g. [conv1.*, conv2.*] to freeze only stem + stage1
+  frozen_patterns: []       # e.g. [conv1.*, conv2.*] to freeze only stem + stage1
 
 # optimizer:
 #   name: sgd
@@ -106,7 +108,7 @@ optimizer:
 # Scheduler
 # ----------------------------------------------------------------------------
 scheduler:
-  name: warmup_multi_step # warmup_multi_step | warmup_cosine
+  name: warmup_multi_step   # warmup_multi_step | warmup_cosine
   warmup_epochs: 10
   warmup_start_factor: 0.01
   # multi-step params
@@ -119,13 +121,16 @@ scheduler:
 # Training
 # ----------------------------------------------------------------------------
 training:
-  total_epochs: 120
-  batch_size: 8 # P * K
-  num_instances: 2 # K samples per identity
-  accum_steps: 8 # gradient accumulation; 1 = no accumulation. With 4: effective batch = 256
-  log_every_n_steps: 50 # print step metrics every N iterations
-  eval_freq: 1 # run validation every N epochs (1 = every epoch)
-  debug: false # enable DEBUG-level logs
+  total_epochs: 80
+  batch_size: 64           # P * K  -> P=16 identities per batch
+  num_instances: 4          # K samples per identity (>=4 required for batch-hard triplet)
+  accum_steps: 1            # NOTE: accumulation does NOT help triplet/BatchNorm; the
+                            # triplet loss is mined per real batch. Keep the real PK
+                            # batch large (64) instead of faking it via accumulation.
+  log_every_n_steps: 100   # print step metrics every N iterations
+  eval_freq: 1              # run validation every N epochs (1 = every epoch)
+  num_threads: 2            # CPU intra-op threads; 2 (physical cores) is fastest here
+  debug: false              # enable DEBUG-level logs
 
   # OPTIONAL: convenience flag for full backbone freezing.
   # Equivalent to frozen_patterns: [conv1.*, conv2.*, conv3.*, conv4.*, conv5.*]
@@ -137,20 +142,19 @@ training:
 # Validation
 # ----------------------------------------------------------------------------
 validation:
-  metric: cosine # cosine | euclidean (distance for ranking)
+  metric: cosine            # cosine | euclidean (distance for ranking)
   ranks: [1, 5, 10, 20]
-  use_tta: true # average embedding with its horizontal flip
+  use_tta: true             # average embedding with its horizontal flip
 
 # ----------------------------------------------------------------------------
 # Checkpoint (lives under output_dir/checkpoints/)
 # ----------------------------------------------------------------------------
 checkpoint:
   dir: ./runs/reid_osnet_x0_5/checkpoints
-  max_checkpoints: 5 # keep the 5 most recent epoch_*.pth
-  best_filename: best.pth # name of the best-model file
-  save_every_n_epochs: 1 # save every epoch (or every N to save disk I/O)
-  resume:
-    auto # "auto" | null | "<path>"
-    #   auto = find_latest_checkpoint() | null | explicit path
-    #   null = no resume
-    #   path = explicit file to resume from
+  max_checkpoints: 5            # keep the 5 most recent epoch_*.pth
+  best_filename: best.pth       # name of the best-model file
+  save_every_n_epochs: 1        # save every epoch (or every N to save disk I/O)
+  resume: auto                  # "auto" | null | "<path>"
+                                #   auto = find_latest_checkpoint() | null | explicit path
+                                #   null = no resume
+                                #   path = explicit file to resume from

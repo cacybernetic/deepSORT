@@ -39,6 +39,7 @@ list at zero cost.
 from __future__ import annotations
 
 import random
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
@@ -64,11 +65,28 @@ SUPPORTED_EXTENSIONS = set(IMAGE_EXTS)
 
 PathLike = Union[str, Path]
 
+# Canonical camera token in a filename: ``<pid>_c<camid>_<seq>.<ext>``.
+# The merged dataset is reorganized (scripts/reorganize_merged_reid.py) so a
+# single regex recovers the camera for every source pattern. Images without a
+# parseable camera get camid = -1 (they never match the same-camera junk filter,
+# so they behave like a unique camera — safe default for non-canonical data).
+_CAMERA_RE = re.compile(r"_c(\d+)_")
+
+
+def parse_camid(filename: str) -> int:
+    """Extract the integer camera id from a canonical Re-ID filename.
+
+    Returns ``-1`` when no ``_c<digits>_`` token is present.
+    """
+    m = _CAMERA_RE.search(Path(filename).name)
+    return int(m.group(1)) if m else -1
+
 
 __all__ = [
     "ReIDDataset",
     "RandomIdentitySampler",
     "scan_reid_directory",
+    "parse_camid",
     "SUPPORTED_EXTENSIONS",
 ]
 
@@ -196,8 +214,10 @@ class ReIDDataset(Dataset):
         root: PathLike,
         transform: Optional[Callable] = None,
         min_samples_per_id: int = 1,
+        max_samples_per_id: Optional[int] = None,
         identities_subset: Optional[Sequence[str]] = None,
         return_path: bool = False,
+        return_camid: bool = False,
         id_to_label_map: Optional[Dict[str, int]] = None,
         # --- Scan options (forwarded to data_scan.scan_reid_dataset) ---
         cache_dir: Optional[PathLike] = None,
@@ -211,6 +231,7 @@ class ReIDDataset(Dataset):
         self.root = Path(root)
         self.transform = transform
         self.return_path = return_path
+        self.return_camid = return_camid
 
         # 1. Scan with validation + cache. The scanner enforces:
         #      - extension whitelist
@@ -290,7 +311,36 @@ class ReIDDataset(Dataset):
             for path, ident in raw_samples
             if ident in keep
         ]
+
+        # Optional: cap the number of samples per identity. Useful on
+        # resource-constrained training (fewer redundant frames -> fewer
+        # steps/epoch) with minimal accuracy cost. We pick an evenly-spaced
+        # subset of each identity's (sorted) samples so the kept frames stay
+        # spread across cameras/time rather than collapsing onto one camera.
+        if max_samples_per_id is not None and max_samples_per_id > 0:
+            by_label: Dict[int, List[Tuple[str, int]]] = defaultdict(list)
+            for path, label in sorted(self.samples):
+                by_label[label].append((path, label))
+            capped: List[Tuple[str, int]] = []
+            for label, items in by_label.items():
+                if len(items) <= max_samples_per_id:
+                    capped.extend(items)
+                else:
+                    # Evenly-spaced indices across the full list.
+                    idxs = [
+                        round(i * (len(items) - 1) / (max_samples_per_id - 1))
+                        for i in range(max_samples_per_id)
+                    ] if max_samples_per_id > 1 else [0]
+                    seen: set = set()
+                    for j in idxs:
+                        if j not in seen:
+                            seen.add(j)
+                            capped.append(items[j])
+            self.samples = capped
+
         self.labels: List[int] = [label for _, label in self.samples]
+        # Per-sample camera id (parsed from filename), parallel to self.samples.
+        self.camids: List[int] = [parse_camid(path) for path, _ in self.samples]
 
         # Stash the scan report so callers can introspect (number of
         # invalid files dropped, cache path, etc.) without re-scanning.
@@ -318,9 +368,14 @@ class ReIDDataset(Dataset):
         img = Image.open(path).convert("RGB")
         if self.transform is not None:
             img = self.transform(img)
+        # Return shape: (img, label[, camid][, path]). Extra fields are appended
+        # in a fixed order so callers can rely on positional unpacking.
+        out: tuple = (img, label)
+        if self.return_camid:
+            out = out + (self.camids[index],)
         if self.return_path:
-            return img, label, path
-        return img, label
+            out = out + (path,)
+        return out
 
     @property
     def num_identities(self) -> int:

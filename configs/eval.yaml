@@ -29,6 +29,9 @@ data:
   # Both directories must follow the id_xxxx/img.jpg layout (use the
   # reorganize_reid_dataset.py script if your dataset is flat).
   # When BOTH are set, root/val_ratio/num_query_per_id are ignored.
+  # The merged dataset has no separate queries/ folder, so we use AUTO-SPLIT
+  # (Mode 2) below. Set these two to explicit paths only for datasets that
+  # ship a dedicated query/ + gallery/ split.
   query_root: null              # e.g. ./market1501/query
   gallery_root: null            # e.g. ./market1501/bounding_box_test
 
@@ -36,7 +39,8 @@ data:
   # Used when query_root and gallery_root are null. Carves a val
   # split using the same logic as training (so use the SAME seed and
   # val_ratio for results comparable to training validation curves).
-  root: ./dataset
+  # Canonical _c<cam>_ filenames -> cross-camera junk filter is applied.
+  root: /home/mokira3d48/datasets/reid_dataset_merge_cam/test
   val_ratio: 0.2
   num_query_per_id: 1
 

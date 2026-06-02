@@ -204,13 +204,16 @@ def extract_features(
     device: Union[str, torch.device] = "cuda",
     use_tta: bool = True,
     desc: Optional[str] = None,
-) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Run the model on a dataloader and concatenate embeddings + labels.
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Run the model on a dataloader and concatenate embeddings + labels + camids.
 
     Args:
         model: a Re-ID model. ``model.eval()`` is called; the previous
             training state is restored on return.
-        dataloader: yields ``(images, labels)`` or ``(images, labels, path)``.
+        dataloader: yields ``(images, labels)``, ``(images, labels, camids)``
+            or ``(images, labels, camids, path)``. The camera id is picked up
+            only when it is a tensor in position 2 (datasets built with
+            ``return_camid=True``); otherwise camids default to ``-1``.
         device: where to run inference.
         use_tta: average embedding of the input and its horizontal flip.
             Cheap, typically +0.5% mAP. Set to False for ONNX export.
@@ -222,6 +225,7 @@ def extract_features(
     Returns:
         features: (N, D) float tensor on CPU.
         labels:   (N,)   long tensor on CPU.
+        camids:   (N,)   long tensor on CPU (``-1`` where unavailable).
     """
     from tqdm import tqdm                                         # local import
 
@@ -235,9 +239,16 @@ def extract_features(
 
     feats_list: List[torch.Tensor] = []
     labels_list: List[torch.Tensor] = []
+    camids_list: List[torch.Tensor] = []
 
     for batch in iterator:
         imgs, labels = batch[0], batch[1]
+        # camid is position 2 only when it is a tensor (return_camid=True);
+        # a return_path string tuple in that slot is ignored.
+        if len(batch) > 2 and torch.is_tensor(batch[2]):
+            camids = batch[2]
+        else:
+            camids = torch.full((labels.size(0),), -1, dtype=torch.long)
         imgs = imgs.to(device, non_blocking=True)
 
         feats = model(imgs)
@@ -247,11 +258,16 @@ def extract_features(
 
         feats_list.append(feats.detach().cpu())
         labels_list.append(labels.detach().cpu())
+        camids_list.append(camids.detach().cpu())
 
     if was_training:
         model.train()
 
-    return torch.cat(feats_list, dim=0), torch.cat(labels_list, dim=0)
+    return (
+        torch.cat(feats_list, dim=0),
+        torch.cat(labels_list, dim=0),
+        torch.cat(camids_list, dim=0),
+    )
 
 
 # =============================================================================
