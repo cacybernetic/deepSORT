@@ -116,17 +116,19 @@ optimizer:
 #   nesterov: true
 
 # ----------------------------------------------------------------------------
-# Scheduler
+# Scheduler  (OPTIONAL)
 # ----------------------------------------------------------------------------
-scheduler:
-  name: warmup_multi_step   # warmup_multi_step | warmup_cosine
-  warmup_epochs: 10
-  warmup_start_factor: 0.01
-  # multi-step params
-  milestones: [40, 70]
-  gamma: 0.1
-  # cosine params (unused for multi_step)
-  eta_min: 1.0e-7
+# Comment out this whole `scheduler:` block (or set name: null) to train with a
+# CONSTANT learning rate (= optimizer.lr, no warmup, no decay).
+# scheduler:
+#   name: warmup_multi_step   # warmup_multi_step | warmup_cosine | null (= constant LR)
+#   warmup_epochs: 10
+#   warmup_start_factor: 0.01
+#   # multi-step params
+#   milestones: [40, 70]
+#   gamma: 0.1
+#   # cosine params (unused for multi_step)
+#   eta_min: 1.0e-7
 
 # ----------------------------------------------------------------------------
 # Training
@@ -138,7 +140,7 @@ training:
   accum_steps: 1            # NOTE: accumulation does NOT help triplet/BatchNorm; the
                             # triplet loss is mined per real batch. Keep the real PK
                             # batch large (64) instead of faking it via accumulation.
-  log_every_n_steps: 100   # print step metrics every N iterations
+  log_every_n_steps: 1000   # print step metrics (+ epoch %/ETA) every N iterations
   eval_freq: 1              # run validation every N epochs (1 = every epoch)
   num_threads: 2            # CPU intra-op threads; 2 (physical cores) is fastest here
   debug: false              # enable DEBUG-level logs

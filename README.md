@@ -49,8 +49,11 @@ The tracker itself follows the original DeepSORT algorithm: an 8-state Kalman fi
 
 ## Features
 
-- **Train from scratch** any OSNet variant on a folder-based Re-ID dataset.
+- **Train from scratch OR from ImageNet** — any OSNet variant, switchable with a single config flag (`model.pretrained_imagenet: true|false`). The official torchreid ImageNet weights are auto-downloaded and loaded into the backbone (BNNeck + classifier stay fresh), giving faster convergence and higher mAP, which matters most on CPU-only machines.
 - **Automatic dataset validation** with persistent cache: corrupted images, files at the wrong location, text files renamed with image extensions, and other malformed inputs are detected and excluded before any training starts. The result is fingerprint-cached so subsequent runs reuse the validated file list at zero cost.
+- **Camera-aware evaluation (Market-1501 cross-camera protocol)**: camera ids are parsed from filenames and used to remove trivial same-identity/same-camera matches, so reported CMC/mAP reflect *true* cross-camera re-identification instead of inflated scores.
+- **Merged multi-source datasets**: a reorganization script unifies camera labelling across datasets combined from several sources (DukeMTMC, Market-1501, MSMT-like, and more) into a single canonical naming scheme.
+- **CPU / low-resource friendly**: thread control (`num_threads`), per-identity frame capping (`max_samples_per_id_train`), and an optional (commentable) LR scheduler for constant-LR runs.
 - **Validation** during training with optional separate test directory (Market-1501-style protocols supported).
 - **Fine-tune** a pretrained model on a new dataset: keep the backbone, rebuild the classifier head, optionally freeze layers or apply discriminative learning rates per layer.
 - **Evaluate** with the full Market-1501 protocol: mAP, CMC at multiple ranks, distance distributions, per-query and per-identity AP, retrieval visualizations.
@@ -203,6 +206,19 @@ python scripts/reorganize_reid_dataset.py \
 
 `--mode link` creates symbolic links instead of copying files (no extra disk space). Use `--mode copy` if symlinks aren't supported on your filesystem.
 
+### Merged multi-source datasets (unifying camera labels)
+
+When you combine several Re-ID datasets into one, the camera id is encoded differently in each source's filenames. `scripts/reorganize_merged_reid.py` recovers the camera from four known conventions and rewrites everything to a single canonical scheme `{pid}_c{camid}_{seq}.{ext}`, so the cross-camera evaluation protocol works uniformly:
+
+```bash
+python scripts/reorganize_merged_reid.py \
+    --src /path/to/merged_dataset \      # contains train/ and test/ with id_xxxx/ folders
+    --dst /path/to/merged_dataset_cam \
+    --mode link
+```
+
+Recognized patterns: DukeMTMC (`_c<cam>_`), MSMT-like (3rd `_`-field), Market-1501 (`c<cam>s<seq>`), and a quad layout (first three `_`-fields). The script writes `camera_map.json` (token → integer camera id) and `manifest.csv` (full provenance), skips non-images, and is non-destructive. Use `--dry-run` to preview coverage, `--market-mode cam` to collapse Market sequences onto the physical camera. **The canonical `_c<cam>_` filenames are what enables camera-aware (cross-camera) evaluation** — see [Section 3](#3-evaluate-a-checkpoint).
+
 ### Automatic validation and cache
 
 Every entry point that reads the dataset (`trainrid`, `evalrid`, `finetuneprep`) runs a validation pass before doing anything else. Each file is checked for a recognized image extension, a parseable header, supported PIL format, and reasonable dimensions. Anything that fails — corrupted images, truncated downloads, text files renamed with `.jpg`, files at the wrong location — is excluded with a clear diagnostic instead of crashing the training loop hours later.
@@ -273,8 +289,12 @@ Outputs in `output_dir/` (default `./runs/reid_osnet_x1_0/`):
 - `history.json` — training history in JSON for external analysis
 
 The training loop supports:
-- **Gradient accumulation** (`accum_steps`) for large effective batches on small GPUs
+- **ImageNet pretrained or from scratch** via `model.pretrained_imagenet: true|false` (weights auto-downloaded and cached on first use). Init priority overall: `resume checkpoint > model.pretrained_weights > ImageNet backbone > random`.
+- **Camera-aware validation**: when the dataset uses canonical `_c<cam>_` filenames, the per-epoch mAP/CMC apply the cross-camera junk filter automatically.
+- **Gradient accumulation** (`accum_steps`) for large effective batches on small GPUs. Note: for metric learning, a real large PK batch is what matters — `accum_steps` does **not** strengthen the batch-hard triplet or BatchNorm (those are computed per real mini-batch).
 - **Layer freezing** (`freeze_feature_layers: true`) or per-layer LR multipliers (`layer_lr_multipliers`)
+- **Optional LR scheduler**: comment out the whole `scheduler:` block (or set `name: null`) to train at a constant learning rate (no warmup/decay).
+- **CPU / low-resource controls**: `training.num_threads` (set to your physical-core count) and `data.max_samples_per_id_train` (cap redundant frames per identity).
 - **Resume from checkpoint** (auto by default), with priority `checkpoint > pretrained_weights > fresh`
 - **Validation source**: same root as training (val carved out) OR separate `test_root` for proper Re-ID protocol
 
@@ -295,6 +315,8 @@ Each run creates a unique timestamped subfolder under `output_dir` (default `./r
 Two evaluation modes:
 - **Auto-split** (single `root` + `val_ratio`): for custom datasets without official query/gallery split
 - **Explicit** (separate `query_root` + `gallery_root`): for Market-1501-style protocols
+
+**Cross-camera protocol**: when images use the canonical `_c<cam>_` naming, the evaluator parses the camera ids and removes same-identity/same-camera gallery items per query (Market-1501 junk filter), so the reported mAP/Rank-k measure true cross-camera matching. If no camera ids are present, it falls back to the no-camera protocol and logs a warning that the metrics will be optimistic.
 
 ### 4. Fine-tune on a new dataset
 
@@ -425,7 +447,7 @@ This project is licensed under the MIT License. See the [LICENSE](LICENSE) file 
 This project would not exist without the work of several outstanding researchers and engineers:
 
 - **Nicolai Wojke** for the original [deep_sort](https://github.com/nwojke/deep_sort) repository, the canonical reference implementation of the DeepSORT algorithm. The structure of our Kalman filter, the cascade matching strategy, and the gating mechanism are directly inspired by this work.
-- **Kaiyang Zhou** for the [deep-person-reid](https://github.com/KaiyangZhou/deep-person-reid) library and the OSNet architecture. Our OSNet implementation closely follows the reference code from this library, with the addition of the BNNeck head from Luo et al.
+- **Kaiyang Zhou** for the [deep-person-reid](https://github.com/KaiyangZhou/deep-person-reid) library and the OSNet architecture. Our OSNet implementation closely follows the reference code from this library, with the addition of the BNNeck head from Luo et al. The optional **ImageNet-pretrained OSNet weights** (`model.pretrained_imagenet: true`) are the official checkpoints from this library's model zoo, downloaded and remapped into our architecture by name + shape.
 - **Hao Luo** and the authors of the "[Bag of Tricks](https://github.com/michuanhaohao/reid-strong-baseline)" baseline, whose training recipe (BNNeck, warmup, no-decay on BN/biases) is the basis of our training pipeline.
 
 If you find this project useful, please consider starring the repositories above to support the educational and research work that made it possible.

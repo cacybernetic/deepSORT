@@ -392,10 +392,12 @@ def load_checkpoint(
             if unexpected:
                 warnings.warn(f"Unexpected keys when loading checkpoint: {unexpected}")
 
-    if optimizer is not None and "optimizer" in state:
+    if optimizer is not None and state.get("optimizer") is not None:
         optimizer.load_state_dict(state["optimizer"])
 
-    if scheduler is not None and "scheduler" in state:
+    # state["scheduler"] may be None when the run that produced the checkpoint
+    # had no scheduler (constant LR). Skip restoring in that case.
+    if scheduler is not None and state.get("scheduler") is not None:
         scheduler.load_state_dict(state["scheduler"])
 
     return state

@@ -145,6 +145,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CONTRIBUTING.md`: contribution guide covering code of conduct, development setup, project architecture rules (no PyTorch under `tracker/`), contribution workflow, code conventions (PEP 8, type hints, paper citation in comments), testing checklist, documentation policy, bug reporting templates per entry point, and feature suggestion guidelines.
 - `CODE_OF_CONDUCT.md`: community code of conduct adapted from Contributor Covenant v2.1, with additions specific to an academic project (attribution of published methods, prohibition of code plagiarism).
 
+#### ImageNet-pretrained OSNet backbones (`src/deepsort/reid/models/osnet.py`)
+- `pretrained` / `pretrained_cache` arguments on every OSNet factory (`osnet_x1_0`, `osnet_x0_75`, `osnet_x0_5`, `osnet_x0_25`, `osnet_ibn_x1_0`): load the official torchreid ImageNet weights as a starting point. A single model file supports BOTH from-scratch and pretrained training, selected by config — no separate architecture.
+- `load_imagenet_pretrained(model, key, ...)`: auto-downloads the official weights (Google Drive, via `gdown`) into `~/.cache/torch/checkpoints` and copies only the tensors whose name AND shape match the model. For `osnet_x0_25` this loads 559/571 tensors (the full backbone); the BNNeck and the Re-ID classifier are correctly left freshly initialized. Works for any `feature_dim` / `num_classes`.
+- `PRETRAINED_IMAGENET_IDS`: registry of the five official OSNet ImageNet checkpoints.
+- Config flag `model.pretrained_imagenet: true|false` (+ `model.pretrained_cache`) wired through `entrypoints/train.py:build_model`.
+- New dependency `gdown` (added via `uv`) for the one-time weight download.
+
+#### Camera-aware evaluation (Market-1501 cross-camera protocol)
+- `parse_camid()` and `ReIDDataset.camids`: the camera id is parsed from each filename (`_c<digits>_`) and exposed per sample. New `return_camid` flag makes `__getitem__` return `(img, label, camid[, path])`.
+- `extract_features` now returns `(features, pids, camids)`; camera ids flow through validation and evaluation.
+- Cross-camera junk filter (same-identity + same-camera gallery items removed per query) applied in both the in-training validation (`entrypoints/train.py`) and the full report (`entrypoints/evaluate.py:compute_detailed_metrics`). Activated automatically when real camera ids are present; skipped (with a warning) otherwise — so metrics are no longer optimistically inflated by trivial same-camera near-duplicates.
+- `utils.make_train_val_split` and `build_query_gallery_from_paths` build their query/gallery datasets with `return_camid=True`.
+
+#### Merged multi-source dataset reorganization (`scripts/reorganize_merged_reid.py`)
+- Unifies camera labelling across a dataset merged from several Re-ID sources. Recognizes four filename conventions and recovers the camera id from each: DukeMTMC (`_c<cam>_`), MSMT-like (3rd `_`-field), Market-1501 (`c<cam>s<seq>` token), and a quad layout (first three `_`-fields).
+- Writes a non-destructive reorganized copy (symlinks by default; `--mode link|copy|move`) where every image is renamed to the canonical `{pid}_c{camid}_{seq}.{ext}` so a single regex recovers the camera everywhere. Emits `camera_map.json` (token → int) and `manifest.csv` (full provenance). `--market-mode full|cam` controls whether Market sequences collapse onto the physical camera. `--dry-run` for analysis only.
+
+#### CPU / low-resource training controls
+- `training.num_threads`: caps `torch.set_num_threads` (physical-core count is fastest on CPU; hyper-threading hurts compute-bound convs).
+- `data.max_samples_per_id_train`: caps the number of frames kept per identity (evenly spaced across cameras), cutting redundant frames and steps/epoch on slow machines. Threaded through `ReIDDataset` → `make_train_val_split` → `entrypoints/train.py`.
+
+#### Optional learning-rate scheduler
+- The `scheduler:` block is now optional: comment it out (or set `name: null`) to train with a constant learning rate. `build_scheduler_from_cfg` returns `None`, and the training loop, checkpointing, resume, and config validation all handle the no-scheduler case.
+
+#### Training-loop UX
+- Periodic step log now reports epoch progress (`%`) and per-epoch ETA alongside the running losses, so headless / non-TTY runs (where the live tqdm bar is disabled) still show progress.
+- `scripts/sanity_train.py`: fast, fully config-driven end-to-end sanity run on a small identity subset (scan → PK sampler → triplet mining → camera-aware validation → metrics), with health checks (triplet activity, camera-filter effect). Logs via `loguru`.
+
 ---
 
 ### Changed
@@ -152,6 +180,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`scan_reid_directory`** replaced its original naive `os.walk` implementation with a validated scanner backed by a fingerprint cache. The function signature is extended with optional scan parameters; the default return type (`List[Tuple[str, str]]`) is unchanged for backward compatibility.
 - **`make_train_val_split`** extended with `test_root` (Mode 2 support) and scan-related kwargs. Existing call sites continue to work without modification.
 - **`ReIDDataset.__init__`** extended with `id_to_label_map` (external mapping for cross-dataset eval) and scan-related kwargs.
+- **`extract_features`** now returns a 3-tuple `(features, pids, camids)` instead of `(features, pids)`; all call sites (`entrypoints/train.py`, `entrypoints/evaluate.py`) updated.
+- **`ReIDDataset.__init__`** further extended with `return_camid` and `max_samples_per_id` (per-identity frame cap).
+- **`make_train_val_split`** extended with `max_samples_per_id_train` (applied to the train set only).
+- **`load_checkpoint`** tolerates a `None` scheduler/optimizer state (checkpoints produced by a constant-LR run resume cleanly even into a scheduled run, and vice-versa).
 
 ---
 
@@ -161,6 +193,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **DukeMTMC-reID flat layout**: the original dataset distributes all images in a flat directory (`<pid>_c<cam>_f<frame>.jpg`). The codebase expects `id_xxxx/*.jpg`. Added `scripts/reorganize_reid_dataset.py` to convert the layout, and documented the step in the README under *Dataset format*.
 - **OSNet factory `feature_dim` collision**: factory functions (`osnet_x1_0`, etc.) accepted `**kwargs` which were forwarded to `OSNet.__init__`. When both the factory default and the caller supplied `feature_dim`, Python raised `TypeError: got multiple values`. Fixed using `kwargs.setdefault('feature_dim', default_value)` so the caller value always wins.
 - **Checkpoint shape mismatch on resume**: switching from Mode 1 (single root, 80% of identities for train) to Mode 2 (separate `test_root`, all training identities used) changes `num_classes` and therefore the classifier weight shape. Resuming from an old checkpoint raised a cryptic PyTorch `RuntimeError`. `load_checkpoint` now pre-checks all tensor shapes in strict mode, intercepts the mismatch, and raises a descriptive error listing each mismatching layer with checkpoint and model shapes, the root cause (dataset config drift), and three recovery options: revert config / start fresh / use `finetuneprep`.
+- **Inflated validation/evaluation metrics**: CMC/mAP were computed without the Market-1501 cross-camera junk filter (camera ids were never parsed), so trivial same-camera near-duplicate matches inflated Rank-1/mAP. Now that camera ids flow through the pipeline, the filter is applied and the reported metrics reflect true cross-camera re-identification.
+- **Dead triplet loss from an undersized PK batch**: with `batch_size=8` / `num_instances=2` (P=4, K=2) the batch-hard triplet had almost nothing to mine (≈7% active triplets) and the embedding was shaped by cross-entropy alone, capping real mAP. Gradient accumulation did NOT help (triplet and BatchNorm are computed per real mini-batch). Resolved by using a proper PK batch (e.g. 64 = P16×K4) and documenting that `accum_steps` cannot substitute for batch size in metric learning.
+- **`best_metric` recorded one epoch late in checkpoints**: the rotating checkpoint was written before the best-model update, so an epoch that set a new best stored the previous `best_metric`. The best-model block now runs first, so checkpoints always carry the up-to-date best precision (correct resume behavior).
 
 ---
 

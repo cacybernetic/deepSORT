@@ -77,7 +77,9 @@ def validate_config(cfg: SimpleNamespace) -> None:
         "model.name",
         "loss.margin", "loss.epsilon",
         "optimizer.name", "optimizer.lr", "optimizer.weight_decay",
-        "scheduler.name", "scheduler.warmup_epochs",
+        # NOTE: the scheduler block is OPTIONAL — comment it out in the YAML to
+        # train with a constant learning rate. Its keys are validated below only
+        # when a scheduler is actually configured.
         "training.total_epochs", "training.batch_size", "training.num_instances",
         "training.accum_steps", "training.log_every_n_steps", "training.eval_freq",
         "checkpoint.max_checkpoints", "checkpoint.best_filename",
@@ -97,14 +99,25 @@ def validate_config(cfg: SimpleNamespace) -> None:
         raise ValueError(f"accum_steps must be >= 1, got {cfg.training.accum_steps}")
     if not 0.0 < cfg.data.val_ratio < 1.0:
         raise ValueError(f"data.val_ratio must be in (0, 1), got {cfg.data.val_ratio}")
-    if cfg.scheduler.name in ("warmup_multi_step", "multi_step"):
-        if not _has_key(cfg, "scheduler.milestones"):
-            raise ValueError("scheduler.milestones is required for warmup_multi_step")
-        if cfg.scheduler.milestones[0] <= cfg.scheduler.warmup_epochs:
-            raise ValueError(
-                f"First milestone ({cfg.scheduler.milestones[0]}) must be > "
-                f"warmup_epochs ({cfg.scheduler.warmup_epochs})"
-            )
+    # Scheduler is optional. Only validate its keys when it is configured
+    # (block present AND scheduler.name set to a real scheduler).
+    if _has_key(cfg, "scheduler.name"):
+        sched_name = str(cfg.scheduler.name).strip().lower()
+        if sched_name not in ("none", "null", "off", "false", ""):
+            if not _has_key(cfg, "scheduler.warmup_epochs"):
+                raise ValueError(
+                    "scheduler.warmup_epochs is required when a scheduler is set"
+                )
+            if sched_name in ("warmup_multi_step", "multi_step"):
+                if not _has_key(cfg, "scheduler.milestones"):
+                    raise ValueError(
+                        "scheduler.milestones is required for warmup_multi_step"
+                    )
+                if cfg.scheduler.milestones[0] <= cfg.scheduler.warmup_epochs:
+                    raise ValueError(
+                        f"First milestone ({cfg.scheduler.milestones[0]}) must be > "
+                        f"warmup_epochs ({cfg.scheduler.warmup_epochs})"
+                    )
 
 
 # =============================================================================

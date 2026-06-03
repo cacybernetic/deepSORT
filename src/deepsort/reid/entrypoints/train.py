@@ -172,8 +172,17 @@ def build_dataloaders(cfg) -> Tuple[DataLoader, DataLoader, DataLoader, Any, Any
 
 
 def build_scheduler_from_cfg(optimizer, cfg):
-    """Dispatch to the right scheduler constructor based on config."""
-    name = cfg.scheduler.name
+    """Dispatch to the right scheduler constructor based on config.
+
+    Returns ``None`` when no scheduler is configured — i.e. the whole
+    ``scheduler:`` block is commented out / absent, or ``scheduler.name`` is
+    null/none. In that case the learning rate stays constant at ``optimizer.lr``.
+    """
+    sched_cfg = getattr(cfg, "scheduler", None)
+    name = getattr(sched_cfg, "name", None) if sched_cfg is not None else None
+    if name is None or str(name).strip().lower() in ("none", "null", "off", "false", ""):
+        logger.info("No scheduler configured → constant learning rate.")
+        return None
     if name in ("warmup_multi_step", "multi_step"):
         return build_scheduler(
             optimizer,
@@ -212,7 +221,12 @@ def train_one_epoch(
     log_every_n_steps: int,
     sampler: Any,
 ) -> Dict[str, float]:
-    """One training epoch with gradient accumulation."""
+    """One training epoch with gradient accumulation.
+
+    A progress line (epoch %% + ETA + running losses) is emitted every
+    ``log_every_n_steps`` steps. The live tqdm bar carries its own ETA for
+    interactive runs.
+    """
     model.train()
     tracker = MetricTracker()
 
@@ -231,6 +245,7 @@ def train_one_epoch(
 
     optimizer.zero_grad(set_to_none=True)
     has_pending_grads = False  # set on backward, cleared on optimizer.step
+    epoch_t0 = time.time()  # for per-epoch progress %% + ETA in the periodic log
 
     for step, batch in enumerate(iterator):
         imgs, labels = batch[0], batch[1]
@@ -267,10 +282,18 @@ def train_one_epoch(
             act=f"{tracker.avg('active_triplets'):.0%}",
         )
 
-        # Periodic detailed step log via tqdm.write (preserves the bar)
+        # Periodic detailed step log via tqdm.write (preserves the bar). It
+        # carries epoch %% + ETA so it doubles as the progress indicator in
+        # headless / non-TTY runs where the live tqdm bar is disabled.
         if (step + 1) % log_every_n_steps == 0:
+            done = step + 1
+            elapsed = time.time() - epoch_t0
+            rate = done / max(elapsed, 1e-9)  # steps per second
+            eta = (n_steps - done) / rate if rate > 0 else 0.0
+            pct = 100.0 * done / n_steps
             iterator.write(
-                f"epoch {epoch + 1}/{total_epochs} | step {step + 1}/{n_steps} | "
+                f"epoch {epoch + 1}/{total_epochs} | step {step + 1}/{n_steps} "
+                f"({pct:4.1f}%) | ETA {format_time(eta)} | "
                 f"loss={tracker.avg('loss'):.4f} | "
                 f"ce={tracker.avg('loss_ce'):.4f} | "
                 f"tri={tracker.avg('loss_triplet'):.4f} | "
@@ -733,7 +756,8 @@ def main() -> None:
         )
 
         # ---- Scheduler step (epoch-based) ----
-        scheduler.step()
+        if scheduler is not None:
+            scheduler.step()
         current_lr = optimizer.param_groups[0]["lr"]
 
         # ---- Validate ----
@@ -790,25 +814,11 @@ def main() -> None:
             f"lr={current_lr:.2e} | train_loss={train_logs.get('loss', 0.0):.4f}"
         )
 
-        # ---- Checkpoint with rotation ----
-        if save_every > 0 and (epoch + 1) % save_every == 0:
-            ckpt_path = save_checkpoint(
-                state={
-                    "epoch": epoch,
-                    "model": model.state_dict(),
-                    "optimizer": optimizer.state_dict(),
-                    "scheduler": scheduler.state_dict(),
-                    "best_metric": best_metric,
-                    "history": history,
-                    "config": cfg_dict,
-                },
-                checkpoint_dir=checkpoint_dir,
-                epoch=epoch,
-                max_checkpoints=cfg.checkpoint.max_checkpoints,
-            )
-            logger.debug(f"Saved checkpoint: {ckpt_path.name}")
-
         # ---- Best model ----
+        # Must run BEFORE the checkpoint save so the checkpoint records the
+        # up-to-date best_metric. Otherwise, on an epoch that sets a new best,
+        # the checkpoint would store the previous (stale) best_metric and a
+        # later resume would track the best precision one epoch behind.
         if val_metrics:
             current = val_metrics["mAP"]
             if current > best_metric:
@@ -827,6 +837,25 @@ def main() -> None:
                     f"New best model! mAP={best_metric:.4f} → "
                     f"{checkpoint_dir / cfg.checkpoint.best_filename}"
                 )
+
+        # ---- Checkpoint with rotation ----
+        # Saved after the best-model update so `best_metric` here is current.
+        if save_every > 0 and (epoch + 1) % save_every == 0:
+            ckpt_path = save_checkpoint(
+                state={
+                    "epoch": epoch,
+                    "model": model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "scheduler": scheduler.state_dict() if scheduler is not None else None,
+                    "best_metric": best_metric,
+                    "history": history,
+                    "config": cfg_dict,
+                },
+                checkpoint_dir=checkpoint_dir,
+                epoch=epoch,
+                max_checkpoints=cfg.checkpoint.max_checkpoints,
+            )
+            logger.debug(f"Saved checkpoint: {ckpt_path.name}")
 
     total_time = time.time() - t_start
     logger.success("=" * 70)
